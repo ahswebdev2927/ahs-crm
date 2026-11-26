@@ -1,0 +1,21 @@
+# Dependencies
+node_modules/
+**/node_modules/
+
+# Next.js & Build Outputs
+.next/
+**/.next/
+dist/
+**/dist/
+out/
+**/out/
+
+# Config files that produce phantom path reference nodes
+tsconfig.json
+tsconfig*.json
+**/tsconfig.json
+**/tsconfig*.json
+
+# Env & Secrets
+.env*
+**/.env*

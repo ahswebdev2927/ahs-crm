@@ -2,7 +2,7 @@ import * as React from "react";
 import Link from "next/link";
 import { checkPermission } from "@/features/auth/services/authorization.service";
 import { PageHeader } from "@/components/shared/page-header";
-import { Megaphone, Inbox, Sliders, Share2 } from "lucide-react";
+import { Megaphone, Inbox, Sliders, Share2, FileSpreadsheet } from "lucide-react";
 
 export default async function AdvertisingLayout({
   children,
@@ -48,6 +48,13 @@ export default async function AdvertisingLayout({
         >
           <Sliders className="h-4 w-4" />
           <span>Campaigns & Rules</span>
+        </Link>
+        <Link
+          href="/advertising/import"
+          className="flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-t-md border-b-2 border-transparent text-muted-foreground hover:text-foreground hover:border-border transition-colors shrink-0"
+        >
+          <FileSpreadsheet className="h-4 w-4" />
+          <span>Import Leads</span>
         </Link>
         <Link
           href="/advertising/integrations"

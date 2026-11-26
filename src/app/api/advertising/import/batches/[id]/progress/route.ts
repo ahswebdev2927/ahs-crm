@@ -1,0 +1,51 @@
+import { NextRequest } from "next/server";
+import { withErrorHandling } from "@/lib/api/withErrorHandling";
+import { successResponse } from "@/lib/api/response";
+import { checkAnyPermission } from "@/features/auth/services/authorization.service";
+import { getImportBatchById } from "@/features/advertising/repositories/import.repository";
+import { ADVERTISING_PERMISSIONS } from "@/features/advertising/constants";
+import { AppError } from "@/lib/errors/AppError";
+
+export const GET = withErrorHandling(async (_request: NextRequest, context) => {
+  const user = await checkAnyPermission([
+    ADVERTISING_PERMISSIONS.IMPORT,
+    ADVERTISING_PERMISSIONS.MANAGE,
+  ]);
+
+  const rawParams = await context?.params;
+  const id = Array.isArray(rawParams?.id) ? rawParams.id[0] : rawParams?.id || "";
+
+  if (!id) {
+    throw new AppError("Batch ID is required.", 400, "MISSING_BATCH_ID");
+  }
+
+  const batch = await getImportBatchById(id);
+
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  // Enforce batch ownership (creators can access their batch; users with advertising:manage can access any)
+  const isManager = user.role.code === "super_admin" || user.permissions.includes(ADVERTISING_PERMISSIONS.MANAGE);
+  if (batch.createdById !== user.id && !isManager) {
+    throw new AppError("You do not have permission to view progress for this import batch.", 403, "FORBIDDEN");
+  }
+
+  const metadata = batch.progressMetadata ? JSON.parse(batch.progressMetadata) : {};
+
+  return successResponse({
+    statusCode: 200,
+    message: "Batch progress retrieved.",
+    data: {
+      batchId: batch.id,
+      status: batch.status,
+      stage: metadata.stage || "unknown",
+      currentChunk: metadata.currentChunk || 0,
+      totalChunks: metadata.totalChunks || 0,
+      stagedRows: metadata.stagedRows || 0,
+      totalRows: batch.totalRows || metadata.totalRows || 0,
+      errorMessage: metadata.errorMessage,
+      errorCode: metadata.errorCode,
+    },
+  });
+});

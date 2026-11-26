@@ -1,5 +1,5 @@
 import { sql, relations } from "drizzle-orm";
-import { sqliteTable, text, integer, index } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, index, uniqueIndex } from "drizzle-orm/sqlite-core";
 import { users } from "./users";
 import { leads } from "./leads";
 
@@ -339,7 +339,12 @@ export const adImportBatches = sqliteTable(
     importedCount: integer("imported_count").notNull().default(0),
     duplicateCount: integer("duplicate_count").notNull().default(0),
     failedCount: integer("failed_count").notNull().default(0),
-    status: text("status").notNull().default("completed"),
+    status: text("status", {
+      enum: ["draft", "staging", "staged", "processing", "completed", "cancelled", "failed"],
+    })
+      .notNull()
+      .default("draft"),
+    progressMetadata: text("progress_metadata"), // JSON: { stage, currentChunk, totalChunks, stagedRows, errorMessage?, ... }
     createdById: text("created_by_id")
       .notNull()
       .references(() => users.id),
@@ -352,6 +357,7 @@ export const adImportBatches = sqliteTable(
   },
   (t) => [
     index("ad_import_batches_created_by_idx").on(t.createdById),
+    index("ad_import_batches_status_idx").on(t.status),
     index("ad_import_batches_created_at_idx").on(t.createdAt),
   ]
 );
@@ -367,9 +373,12 @@ export const adImportRows = sqliteTable(
     batchId: text("batch_id")
       .notNull()
       .references(() => adImportBatches.id, { onDelete: "cascade" }),
+    sheetName: text("sheet_name").notNull().default("default"),
     rowNumber: integer("row_number").notNull(),
-    rawData: text("raw_data").notNull(), // JSON
-    status: text("status").notNull().default("pending"),
+    rawData: text("raw_data").notNull(), // Complete JSON record
+    status: text("status", { enum: ["staged", "pending", "imported", "duplicate", "failed"] })
+      .notNull()
+      .default("staged"),
     errorMessage: text("error_message"),
     crmLeadId: text("crm_lead_id").references(() => leads.id, { onDelete: "set null" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -379,6 +388,7 @@ export const adImportRows = sqliteTable(
   (t) => [
     index("ad_import_rows_batch_id_idx").on(t.batchId),
     index("ad_import_rows_crm_lead_id_idx").on(t.crmLeadId),
+    uniqueIndex("ad_import_rows_batch_sheet_row_uidx").on(t.batchId, t.sheetName, t.rowNumber),
   ]
 );
 

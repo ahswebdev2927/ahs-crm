@@ -1,0 +1,436 @@
+import { db } from "@/db";
+import { eq, and, desc, lt } from "drizzle-orm";
+import { adImportBatches, adImportRows, users } from "@/db/schema";
+import { AppError } from "@/lib/errors/AppError";
+import { recordAuditLog } from "@/features/audit/services/audit.service";
+import { FILE_UPLOAD_CONFIG, IMPORT_BATCH_STATUS } from "../constants";
+import { canonicalJsonStringify } from "../services/file-validator.service";
+import type { FlatStagingRow } from "../services/file-parser.service";
+
+export interface CreateDraftBatchInput {
+  id?: string;
+  fileName: string;
+  fileSize: number;
+  userId: string;
+}
+
+export interface ProgressMetadata {
+  stage: string;
+  currentChunk?: number;
+  totalChunks?: number;
+  stagedRows?: number;
+  totalRows?: number;
+  errorMessage?: string;
+  errorCode?: string;
+  failedAt?: number;
+}
+
+/**
+ * Automatically purges abandoned DRAFT batches older than 24 hours for the given user.
+ */
+export async function cleanupStaleDraftBatches(userId: string): Promise<number> {
+  const cutoffTime = new Date(Date.now() - FILE_UPLOAD_CONFIG.STALE_DRAFT_THRESHOLD_MS);
+
+  const staleDrafts = await db
+    .select({ id: adImportBatches.id })
+    .from(adImportBatches)
+    .where(
+      and(
+        eq(adImportBatches.createdById, userId),
+        eq(adImportBatches.status, IMPORT_BATCH_STATUS.DRAFT),
+        lt(adImportBatches.createdAt, cutoffTime)
+      )
+    );
+
+  if (staleDrafts.length === 0) return 0;
+
+  for (const draft of staleDrafts) {
+    await db.delete(adImportBatches).where(eq(adImportBatches.id, draft.id));
+  }
+
+  return staleDrafts.length;
+}
+
+/**
+ * Creates a preliminary import batch record in DRAFT status.
+ */
+export async function createDraftImportBatch(input: CreateDraftBatchInput) {
+  const batchId = input.id || crypto.randomUUID();
+  const now = new Date();
+
+  const [batch] = await db
+    .insert(adImportBatches)
+    .values({
+      id: batchId,
+      fileName: input.fileName,
+      fileSize: input.fileSize,
+      totalRows: 0,
+      status: IMPORT_BATCH_STATUS.DRAFT,
+      progressMetadata: JSON.stringify({
+        stage: "initialized",
+        currentChunk: 0,
+        totalChunks: 0,
+        stagedRows: 0,
+        totalRows: 0,
+      } as ProgressMetadata),
+      createdById: input.userId,
+      createdAt: now,
+      updatedAt: now,
+    })
+    .returning();
+
+  return batch;
+}
+
+/**
+ * Atomically verifies batch ownership and locks it into STAGING status.
+ * Rejects concurrent upload requests against the same batch.
+ */
+export async function lockBatchForUpload(
+  batchId: string,
+  userId: string,
+  actualSize: number,
+  actualName: string
+) {
+  const existing = await db
+    .select()
+    .from(adImportBatches)
+    .where(eq(adImportBatches.id, batchId))
+    .get();
+
+  if (!existing) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  if (existing.createdById !== userId) {
+    throw new AppError("You do not have permission to upload to this import batch.", 403, "FORBIDDEN");
+  }
+
+  if (existing.status !== IMPORT_BATCH_STATUS.DRAFT) {
+    throw new AppError(
+      `Batch is not in DRAFT status (current status: ${existing.status}). An upload may already be in progress.`,
+      409,
+      "BATCH_ALREADY_STAGING"
+    );
+  }
+
+  const now = new Date();
+  const [updated] = await db
+    .update(adImportBatches)
+    .set({
+      fileName: actualName,
+      fileSize: actualSize,
+      status: IMPORT_BATCH_STATUS.STAGING,
+      progressMetadata: JSON.stringify({
+        stage: "validating",
+        currentChunk: 0,
+        totalChunks: 0,
+        stagedRows: 0,
+        totalRows: 0,
+      } as ProgressMetadata),
+      updatedAt: now,
+    })
+    .where(and(eq(adImportBatches.id, batchId), eq(adImportBatches.status, IMPORT_BATCH_STATUS.DRAFT)))
+    .returning();
+
+  if (!updated) {
+    throw new AppError("Failed to lock batch for upload. Another process may have modified it.", 409, "BATCH_LOCK_FAILED");
+  }
+
+  return updated;
+}
+
+/**
+ * Updates progress metadata and timestamp on a batch.
+ */
+export async function updateBatchProgress(batchId: string, metadata: ProgressMetadata) {
+  await db
+    .update(adImportBatches)
+    .set({
+      progressMetadata: JSON.stringify(metadata),
+      updatedAt: new Date(),
+    })
+    .where(eq(adImportBatches.id, batchId));
+}
+
+/**
+ * Explicitly marks a batch as FAILED and captures diagnostic metadata.
+ */
+export async function markBatchFailed(batchId: string, error: { message: string; code?: string }) {
+  await db
+    .update(adImportBatches)
+    .set({
+      status: IMPORT_BATCH_STATUS.FAILED,
+      progressMetadata: JSON.stringify({
+        stage: "failed",
+        errorMessage: error.message,
+        errorCode: error.code || "UNKNOWN_ERROR",
+        failedAt: Date.now(),
+      } as ProgressMetadata),
+      updatedAt: new Date(),
+    })
+    .where(eq(adImportBatches.id, batchId));
+}
+
+/**
+ * Stages complete raw rows into ad_import_rows in at most 5 chunks with idempotency verification.
+ */
+export async function stageUnifiedRowsInChunks(batchId: string, flattenedRows: FlatStagingRow[]) {
+  const totalRows = flattenedRows.length;
+  const chunkSize = FILE_UPLOAD_CONFIG.MAX_ROWS_PER_CHUNK;
+  const totalChunks = Math.min(FILE_UPLOAD_CONFIG.MAX_STAGING_CHUNKS, Math.ceil(totalRows / chunkSize));
+
+  // Update total rows on batch
+  await db
+    .update(adImportBatches)
+    .set({ totalRows, updatedAt: new Date() })
+    .where(eq(adImportBatches.id, batchId));
+
+  let stagedRows = 0;
+
+  for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex++) {
+    const startIdx = chunkIndex * chunkSize;
+    const endIdx = Math.min(startIdx + chunkSize, totalRows);
+    const chunk = flattenedRows.slice(startIdx, endIdx);
+
+    // Update progress: saving chunk
+    await updateBatchProgress(batchId, {
+      stage: `Saving rows (Chunk ${chunkIndex + 1}/${totalChunks})`,
+      currentChunk: chunkIndex + 1,
+      totalChunks,
+      stagedRows,
+      totalRows,
+    });
+
+    // Transactionally persist chunk
+    await db.transaction(async (tx) => {
+      for (const row of chunk) {
+        const rawDataJson = JSON.stringify(row.rawData);
+        const rowId = crypto.randomUUID();
+
+        // Check if existing record is already staged
+        const existingRow = await tx
+          .select()
+          .from(adImportRows)
+          .where(
+            and(
+              eq(adImportRows.batchId, batchId),
+              eq(adImportRows.sheetName, row.sheetName),
+              eq(adImportRows.rowNumber, row.rowNumber)
+            )
+          )
+          .get();
+
+        if (existingRow) {
+          // Idempotency check: deterministic equality comparison
+          const existingCanonical = canonicalJsonStringify(JSON.parse(existingRow.rawData));
+          const incomingCanonical = canonicalJsonStringify(row.rawData);
+
+          if (existingCanonical !== incomingCanonical) {
+            throw new AppError(
+              `Staging conflict: Data mismatch on sheet "${row.sheetName}" row ${row.rowNumber}.`,
+              409,
+              "STAGING_DATA_MISMATCH"
+            );
+          }
+          // Identical row already staged safely: do nothing
+          continue;
+        }
+
+        // Insert new staged row
+        await tx.insert(adImportRows).values({
+          id: rowId,
+          batchId,
+          sheetName: row.sheetName,
+          rowNumber: row.rowNumber,
+          rawData: rawDataJson,
+          status: "staged",
+          createdAt: new Date(),
+        });
+      }
+    });
+
+    stagedRows += chunk.length;
+
+    await updateBatchProgress(batchId, {
+      stage: `Saved rows (Chunk ${chunkIndex + 1}/${totalChunks})`,
+      currentChunk: chunkIndex + 1,
+      totalChunks,
+      stagedRows,
+      totalRows,
+    });
+  }
+
+  // Mark batch as STAGED
+  const now = new Date();
+  const [stagedBatch] = await db
+    .update(adImportBatches)
+    .set({
+      status: IMPORT_BATCH_STATUS.STAGED,
+      totalRows: stagedRows,
+      progressMetadata: JSON.stringify({
+        stage: "completed",
+        currentChunk: totalChunks,
+        totalChunks,
+        stagedRows,
+        totalRows,
+      } as ProgressMetadata),
+      updatedAt: now,
+    })
+    .where(eq(adImportBatches.id, batchId))
+    .returning();
+
+  return stagedBatch;
+}
+
+/**
+ * Checks for active session to handle refresh recovery.
+ */
+export async function getActiveImportSession(userId: string) {
+  const latestBatch = await db
+    .select()
+    .from(adImportBatches)
+    .where(eq(adImportBatches.createdById, userId))
+    .orderBy(desc(adImportBatches.createdAt))
+    .limit(1)
+    .get();
+
+  if (!latestBatch) return null;
+
+  const now = Date.now();
+  const updatedAtMs = latestBatch.updatedAt instanceof Date ? latestBatch.updatedAt.getTime() : Number(latestBatch.updatedAt);
+
+  // 1. Resumable STAGED batch
+  if (latestBatch.status === IMPORT_BATCH_STATUS.STAGED) {
+    return {
+      canResume: true,
+      requiresReupload: false,
+      batch: latestBatch,
+    };
+  }
+
+  // 2. Interrupted STAGING batch (stale > 5 mins) or FAILED batch
+  if (
+    (latestBatch.status === IMPORT_BATCH_STATUS.STAGING && now - updatedAtMs > FILE_UPLOAD_CONFIG.STALE_STAGING_THRESHOLD_MS) ||
+    latestBatch.status === IMPORT_BATCH_STATUS.FAILED
+  ) {
+    return {
+      canResume: false,
+      requiresReupload: true,
+      batch: latestBatch,
+    };
+  }
+
+  return null;
+}
+
+/**
+ * Cancels a batch and records an audit log while preserving batch metadata.
+ */
+export async function cancelImportBatch(batchId: string, userId: string) {
+  const batch = await db
+    .select()
+    .from(adImportBatches)
+    .where(eq(adImportBatches.id, batchId))
+    .get();
+
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  if (batch.createdById !== userId) {
+    throw new AppError("You do not have permission to cancel this import batch.", 403, "FORBIDDEN");
+  }
+
+  const [cancelled] = await db
+    .update(adImportBatches)
+    .set({
+      status: IMPORT_BATCH_STATUS.CANCELLED,
+      updatedAt: new Date(),
+    })
+    .where(eq(adImportBatches.id, batchId))
+    .returning();
+
+  await recordAuditLog({
+    userId,
+    action: "advertising:import_cancelled",
+    entityType: "ad_import_batch",
+    entityId: batchId,
+    newData: {
+      fileName: batch.fileName,
+      totalRows: batch.totalRows,
+      previousStatus: batch.status,
+    },
+  });
+
+  return cancelled;
+}
+
+/**
+ * Fetches batch by ID with creator details and progress.
+ */
+export async function getImportBatchById(batchId: string) {
+  return await db
+    .select({
+      id: adImportBatches.id,
+      fileName: adImportBatches.fileName,
+      fileSize: adImportBatches.fileSize,
+      totalRows: adImportBatches.totalRows,
+      importedCount: adImportBatches.importedCount,
+      duplicateCount: adImportBatches.duplicateCount,
+      failedCount: adImportBatches.failedCount,
+      status: adImportBatches.status,
+      progressMetadata: adImportBatches.progressMetadata,
+      createdById: adImportBatches.createdById,
+      creatorName: users.name,
+      creatorEmail: users.email,
+      createdAt: adImportBatches.createdAt,
+      updatedAt: adImportBatches.updatedAt,
+    })
+    .from(adImportBatches)
+    .leftJoin(users, eq(adImportBatches.createdById, users.id))
+    .where(eq(adImportBatches.id, batchId))
+    .get();
+}
+
+/**
+ * Fetches paginated batch history.
+ */
+export async function getImportBatchesList(page: number = 1, limit: number = 10) {
+  const offset = (page - 1) * limit;
+
+  const [batchList, totalCountResult] = await Promise.all([
+    db
+      .select({
+        id: adImportBatches.id,
+        fileName: adImportBatches.fileName,
+        fileSize: adImportBatches.fileSize,
+        totalRows: adImportBatches.totalRows,
+        importedCount: adImportBatches.importedCount,
+        duplicateCount: adImportBatches.duplicateCount,
+        failedCount: adImportBatches.failedCount,
+        status: adImportBatches.status,
+        createdById: adImportBatches.createdById,
+        creatorName: users.name,
+        creatorEmail: users.email,
+        createdAt: adImportBatches.createdAt,
+        updatedAt: adImportBatches.updatedAt,
+      })
+      .from(adImportBatches)
+      .leftJoin(users, eq(adImportBatches.createdById, users.id))
+      .orderBy(desc(adImportBatches.createdAt))
+      .limit(limit)
+      .offset(offset),
+    db
+      .select({ count: adImportBatches.id })
+      .from(adImportBatches),
+  ]);
+
+  return {
+    batches: batchList,
+    total: totalCountResult.length,
+    page,
+    limit,
+    totalPages: Math.ceil(totalCountResult.length / limit),
+  };
+}

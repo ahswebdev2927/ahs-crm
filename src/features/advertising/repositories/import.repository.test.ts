@@ -1,0 +1,219 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import { db } from "@/db";
+import { users, adImportBatches, adImportRows } from "@/db/schema";
+import { eq, and } from "drizzle-orm";
+import {
+  createDraftImportBatch,
+  lockBatchForUpload,
+  stageUnifiedRowsInChunks,
+  getActiveImportSession,
+  cancelImportBatch,
+  markBatchFailed,
+} from "./import.repository";
+import { IMPORT_BATCH_STATUS } from "../constants";
+
+describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
+  // Retrieve an active user for test operations
+  const activeUser = await db
+    .select({ id: users.id })
+    .from(users)
+    .where(eq(users.status, "active"))
+    .limit(1)
+    .get();
+
+  const userId = activeUser?.id || "test-user-system";
+
+  it("creates a draft import batch with initialized progress metadata", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "leads_q4.csv",
+      fileSize: 10240,
+      userId,
+    });
+
+    assert.ok(batch.id);
+    assert.equal(batch.status, IMPORT_BATCH_STATUS.DRAFT);
+    assert.equal(batch.fileName, "leads_q4.csv");
+
+    const meta = JSON.parse(batch.progressMetadata || "{}");
+    assert.equal(meta.stage, "initialized");
+  });
+
+  it("locks draft batch for upload and rejects concurrent upload attempts", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "concurrent_test.csv",
+      fileSize: 5000,
+      userId,
+    });
+
+    // First lock should succeed
+    const locked = await lockBatchForUpload(batch.id, userId, 5000, "concurrent_test.csv");
+    assert.equal(locked.status, IMPORT_BATCH_STATUS.STAGING);
+
+    // Second lock attempt on same batch must throw 409 Conflict
+    await assert.rejects(
+      async () => {
+        await lockBatchForUpload(batch.id, userId, 5000, "concurrent_test.csv");
+      },
+      (err: any) => err.errorCode === "BATCH_ALREADY_STAGING"
+    );
+  });
+
+  it("stages rows into ad_import_rows in chunks with accurate cumulative counts", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "chunk_test.csv",
+      fileSize: 20000,
+      userId,
+    });
+    await lockBatchForUpload(batch.id, userId, 20000, "chunk_test.csv");
+
+    // Create 500 test rows across 2 sheets (requires 3 chunks: 220, 220, 60)
+    const testRows = [];
+    for (let i = 1; i <= 300; i++) {
+      testRows.push({
+        sheetName: "Sheet1",
+        rowNumber: i + 1,
+        rawData: { Name: `User ${i}`, Phone: `+91980000${String(i).padStart(4, "0")}` },
+      });
+    }
+    for (let i = 1; i <= 200; i++) {
+      testRows.push({
+        sheetName: "Sheet2",
+        rowNumber: i + 1,
+        rawData: { Name: `Customer ${i}`, Phone: `+91990000${String(i).padStart(4, "0")}` },
+      });
+    }
+
+    const stagedBatch = await stageUnifiedRowsInChunks(batch.id, testRows);
+
+    assert.equal(stagedBatch.status, IMPORT_BATCH_STATUS.STAGED);
+    assert.equal(stagedBatch.totalRows, 500);
+
+    const meta = JSON.parse(stagedBatch.progressMetadata || "{}");
+    assert.equal(meta.currentChunk, 3);
+    assert.equal(meta.totalChunks, 3);
+    assert.equal(meta.stagedRows, 500, "Accurate cumulative row count even on partial final chunk");
+
+    // Verify rows in database
+    const savedRows = await db
+      .select()
+      .from(adImportRows)
+      .where(eq(adImportRows.batchId, batch.id));
+
+    assert.equal(savedRows.length, 500);
+  });
+
+  it("idempotency check: identical retry succeeds without duplicating records", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "idempotent_test.csv",
+      fileSize: 1000,
+      userId,
+    });
+    await lockBatchForUpload(batch.id, userId, 1000, "idempotent_test.csv");
+
+    const rows = [
+      { sheetName: "default", rowNumber: 2, rawData: { Name: "Karan", Phone: "+919876543210" } },
+      { sheetName: "default", rowNumber: 3, rawData: { Name: "Simran", Phone: "+919876543211" } },
+    ];
+
+    // First staging
+    await stageUnifiedRowsInChunks(batch.id, rows);
+
+    // Retry identical rows
+    const retriedBatch = await stageUnifiedRowsInChunks(batch.id, rows);
+    assert.equal(retriedBatch.status, IMPORT_BATCH_STATUS.STAGED);
+
+    const savedRows = await db
+      .select()
+      .from(adImportRows)
+      .where(eq(adImportRows.batchId, batch.id));
+
+    assert.equal(savedRows.length, 2, "Must not create duplicate rows on identical retry");
+  });
+
+  it("idempotency conflict detection: mismatch on existing row triggers STAGING_DATA_MISMATCH", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "conflict_test.csv",
+      fileSize: 1000,
+      userId,
+    });
+    await lockBatchForUpload(batch.id, userId, 1000, "conflict_test.csv");
+
+    const originalRows = [
+      { sheetName: "default", rowNumber: 2, rawData: { Name: "Karan", Phone: "+919876543210" } },
+    ];
+    await stageUnifiedRowsInChunks(batch.id, originalRows);
+
+    const alteredRows = [
+      { sheetName: "default", rowNumber: 2, rawData: { Name: "Different Karan", Phone: "+919876543210" } },
+    ];
+
+    await assert.rejects(
+      async () => {
+        await stageUnifiedRowsInChunks(batch.id, alteredRows);
+      },
+      (err: any) => err.errorCode === "STAGING_DATA_MISMATCH"
+    );
+  });
+
+  it("cancelling a batch marks status as cancelled and retains audit metadata", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "cancel_test.csv",
+      fileSize: 1000,
+      userId,
+    });
+
+    const cancelled = await cancelImportBatch(batch.id, userId);
+    assert.equal(cancelled.status, IMPORT_BATCH_STATUS.CANCELLED);
+
+    const fetched = await db
+      .select()
+      .from(adImportBatches)
+      .where(eq(adImportBatches.id, batch.id))
+      .get();
+
+    assert.equal(fetched?.status, IMPORT_BATCH_STATUS.CANCELLED);
+  });
+
+  it("markBatchFailed sets status to failed with diagnostic metadata", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "fail_test.csv",
+      fileSize: 1000,
+      userId,
+    });
+
+    await markBatchFailed(batch.id, {
+      message: "Corrupted ZIP archive",
+      code: "INVALID_XLSX_SIGNATURE",
+    });
+
+    const fetched = await db
+      .select()
+      .from(adImportBatches)
+      .where(eq(adImportBatches.id, batch.id))
+      .get();
+
+    assert.equal(fetched?.status, IMPORT_BATCH_STATUS.FAILED);
+    const meta = JSON.parse(fetched?.progressMetadata || "{}");
+    assert.equal(meta.stage, "failed");
+    assert.equal(meta.errorCode, "INVALID_XLSX_SIGNATURE");
+  });
+
+  it("getActiveImportSession identifies resumable staged sessions", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "active_recovery.csv",
+      fileSize: 2000,
+      userId,
+    });
+    await lockBatchForUpload(batch.id, userId, 2000, "active_recovery.csv");
+    await stageUnifiedRowsInChunks(batch.id, [
+      { sheetName: "default", rowNumber: 2, rawData: { Name: "Recovery User", Phone: "9876543210" } },
+    ]);
+
+    const active = await getActiveImportSession(userId);
+    assert.ok(active);
+    assert.equal(active.canResume, true);
+    assert.equal(active.requiresReupload, false);
+    assert.equal(active.batch.id, batch.id);
+  });
+});

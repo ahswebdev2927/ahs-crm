@@ -127,6 +127,13 @@
       "when": 1795589054202,
       "tag": "0017_talented_stepford_cuckoos",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "6",
+      "when": 1795698911443,
+      "tag": "0018_petite_carnage",
+      "breakpoints": true
     }
   ]
 }
