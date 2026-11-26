@@ -9,4 +9,5 @@ export * from "./attachments";
 export * from "./audit";
 export * from "./security";
 export * from "./activities";
+export * from "./advertising";
 

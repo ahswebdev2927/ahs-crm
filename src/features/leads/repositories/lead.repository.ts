@@ -308,7 +308,7 @@ export const findLeadActivitiesByLeadId = async (leadId: string): Promise<LeadAc
 };
 
 export const createLeadRecord = async (
-  input: CreateLeadInput & { createdById: string; ownerId: string }
+  input: CreateLeadInput & { createdById: string; ownerId: string | null }
 ): Promise<LeadItem> => {
   const newLeadId = crypto.randomUUID();
   const now = new Date();

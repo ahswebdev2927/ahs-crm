@@ -1,0 +1,139 @@
+import type { AdvertisingPlatform, NormalizedLead } from "../types";
+
+/**
+ * Normalizes phone numbers to standard 10-digit Indian mobile format
+ * or E.164 format for international numbers.
+ *
+ * Examples:
+ * "+91 98765-43210" -> "9876543210"
+ * "09876543210"     -> "9876543210"
+ * "919876543210"    -> "9876543210"
+ * "9876543210"      -> "9876543210"
+ */
+export function normalizePhoneNumber(raw?: string | null): string | null {
+  if (!raw) return null;
+
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+
+  // Remove all formatting chars (spaces, hyphens, dots, parentheses)
+  let cleaned = trimmed.replace(/[\s\-\.\(\)]/g, "");
+
+  // If starts with '+', keep indicator for international checks
+  const isPlus = cleaned.startsWith("+");
+  if (isPlus) {
+    cleaned = cleaned.substring(1);
+  }
+
+  // Handle Indian mobile standard:
+  // If 12 digits starting with '91' and valid mobile prefix (6-9)
+  if (cleaned.length === 12 && cleaned.startsWith("91") && /^[6-9]/.test(cleaned.substring(2))) {
+    cleaned = cleaned.substring(2);
+  } else if (cleaned.length === 11 && cleaned.startsWith("0") && /^[6-9]/.test(cleaned.substring(1))) {
+    // Leading 0 followed by 10 digits
+    cleaned = cleaned.substring(1);
+  }
+
+  // If standard 10-digit mobile number starting with 6-9
+  if (/^[6-9]\d{9}$/.test(cleaned)) {
+    return cleaned;
+  }
+
+  // Return cleaned alphanumeric if international or non-standard but non-empty
+  return cleaned.length > 0 ? (isPlus ? `+${cleaned}` : cleaned) : null;
+}
+
+/**
+ * Normalizes email address by trimming, lowercasing, and basic validation.
+ */
+export function normalizeEmail(raw?: string | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return null;
+
+  // Basic RFC 5322 check
+  const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+  if (!emailRegex.test(trimmed)) {
+    return null;
+  }
+
+  return trimmed;
+}
+
+/**
+ * Maps raw provider dictionary to standard NormalizedLead object.
+ */
+export function normalizeLeadPayload(
+  raw: Record<string, unknown>,
+  platform: AdvertisingPlatform
+): NormalizedLead {
+  // Helper to extract first non-empty string among possible field aliases
+  const getField = (...keys: string[]): string | null => {
+    for (const key of keys) {
+      const val = raw[key];
+      if (val !== undefined && val !== null && String(val).trim() !== "") {
+        return String(val).trim();
+      }
+    }
+    return null;
+  };
+
+  // Resolve Name (Full Name, or First + Last)
+  let name = getField("name", "full_name", "fullName", "lead_name", "contact_name", "customer_name");
+  if (!name) {
+    const firstName = getField("first_name", "firstName");
+    const lastName = getField("last_name", "lastName");
+    if (firstName || lastName) {
+      name = [firstName, lastName].filter(Boolean).join(" ");
+    }
+  }
+  if (!name) {
+    name = "Unnamed Lead";
+  }
+
+  // Resolve Phone
+  const rawPhone = getField("phone", "phone_number", "phoneNumber", "mobile", "contact_number", "contactNumber");
+  const phone = normalizePhoneNumber(rawPhone);
+
+  // Resolve Email
+  const rawEmail = getField("email", "email_address", "emailAddress", "e_mail");
+  const email = normalizeEmail(rawEmail);
+
+  // Resolve Company
+  const company = getField("company", "company_name", "companyName", "business_name", "organization");
+
+  // Resolve Requirements & Notes
+  const requirements = getField("requirements", "requirement", "message", "inquiry", "service_needed", "service");
+  const notes = getField("notes", "note", "comments", "comment", "description");
+
+  // Resolve Advertising Metadata
+  const externalLeadId = getField("external_lead_id", "externalLeadId", "id", "lead_id", "leadId");
+  const campaignId = getField("campaign_id", "campaignId");
+  const campaignName = getField("campaign_name", "campaignName", "campaign");
+  const adGroupId = getField("ad_group_id", "adGroupId", "adset_id", "adsetId");
+  const adGroupName = getField("ad_group_name", "adGroupName", "adset_name", "adsetName");
+  const adId = getField("ad_id", "adId");
+  const adName = getField("ad_name", "adName");
+  const formId = getField("form_id", "formId");
+  const formName = getField("form_name", "formName");
+
+  return {
+    name,
+    phone,
+    email,
+    company,
+    requirements,
+    notes,
+    platform,
+    externalLeadId,
+    campaignId,
+    campaignName,
+    adGroupId,
+    adGroupName,
+    adId,
+    adName,
+    formId,
+    formName,
+    customFields: raw,
+  };
+}

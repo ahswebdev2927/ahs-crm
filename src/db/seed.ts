@@ -81,6 +81,10 @@ async function main() {
     { code: "team:view", name: "View Team Management", description: "Access team member directory" },
     { code: "team:edit", name: "Manage Team Members", description: "Create, edit, suspend, and configure team member accounts and permissions" },
     { code: "settings:view", name: "View Settings", description: "Access SuperAdmin global preferences" },
+    { code: "advertising:view", name: "View Advertising", description: "Access advertising dashboard, campaigns, and incoming leads" },
+    { code: "advertising:manage", name: "Manage Advertising", description: "Connect/disconnect platforms, configure ad assets and settings" },
+    { code: "advertising:import", name: "Import Spreadsheet Leads", description: "Upload and process CSV and Excel lead files" },
+    { code: "advertising:assign", name: "Manage Lead Assignments", description: "Configure campaign assignment rules and distribution percentages" },
   ];
 
   const permissionRecords = ALL_PERMISSIONS.map((p, index) => ({

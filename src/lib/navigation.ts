@@ -15,6 +15,10 @@ import {
   Bell,
   UserCog,
   Settings,
+  Megaphone,
+  Inbox,
+  Sliders,
+  Share2,
   LucideIcon
 } from "lucide-react";
 
@@ -75,6 +79,35 @@ export const navigationConfig: NavigationGroup[] = [
         permission: "tasks:view"
       }
     ]
+  },
+  {
+    groupName: "Advertising",
+    items: [
+      {
+        label: "Overview",
+        href: "/advertising",
+        icon: Megaphone,
+        permission: "advertising:view",
+      },
+      {
+        label: "Incoming Leads",
+        href: "/advertising/incoming",
+        icon: Inbox,
+        permission: "advertising:view",
+      },
+      {
+        label: "Campaigns & Rules",
+        href: "/advertising/campaigns",
+        icon: Sliders,
+        permission: "advertising:manage",
+      },
+      {
+        label: "Integrations",
+        href: "/advertising/integrations",
+        icon: Share2,
+        permission: "advertising:manage",
+      },
+    ],
   },
   {
     groupName: "Customers & Billing",

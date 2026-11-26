@@ -1,0 +1,470 @@
+import { sql, relations } from "drizzle-orm";
+import { sqliteTable, text, integer, index } from "drizzle-orm/sqlite-core";
+import { users } from "./users";
+import { leads } from "./leads";
+
+/**
+ * 1. Ad Platform Connections
+ * Stores credentials, OAuth tokens, and connection status for advertising providers.
+ */
+export const adPlatformConnections = sqliteTable(
+  "ad_platform_connections",
+  {
+    id: text("id").primaryKey(), // UUID
+    platform: text("platform", { enum: ["meta", "google"] }).notNull(),
+    name: text("name").notNull(),
+    status: text("status", { enum: ["connected", "disconnected", "expired", "error"] })
+      .notNull()
+      .default("connected"),
+    accessToken: text("access_token").notNull(), // Encrypted at rest
+    refreshToken: text("refresh_token"), // Encrypted at rest
+    tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
+    errorMessage: text("error_message"),
+    metadata: text("metadata"), // JSON stringified configuration
+    connectedById: text("connected_by_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_platform_connections_platform_idx").on(t.platform),
+    index("ad_platform_connections_status_idx").on(t.status),
+    index("ad_platform_connections_connected_by_idx").on(t.connectedById),
+  ]
+);
+
+/**
+ * 2. Ad Platform Accounts
+ * Connected Meta Ad Accounts / Google Ads Customer Accounts.
+ */
+export const adPlatformAccounts = sqliteTable(
+  "ad_platform_accounts",
+  {
+    id: text("id").primaryKey(), // UUID
+    connectionId: text("connection_id")
+      .notNull()
+      .references(() => adPlatformConnections.id, { onDelete: "cascade" }),
+    platform: text("platform", { enum: ["meta", "google"] }).notNull(),
+    externalAccountId: text("external_account_id").notNull(),
+    name: text("name").notNull(),
+    currency: text("currency").notNull().default("INR"),
+    timezone: text("timezone").notNull().default("Asia/Kolkata"),
+    status: text("status").notNull().default("active"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_platform_accounts_connection_id_idx").on(t.connectionId),
+    index("ad_platform_accounts_external_id_idx").on(t.platform, t.externalAccountId),
+    index("ad_platform_accounts_status_idx").on(t.status),
+  ]
+);
+
+/**
+ * 3. Ad Campaigns
+ * Common campaign metadata across Meta, Google, and internal import campaigns.
+ */
+export const adCampaigns = sqliteTable(
+  "ad_campaigns",
+  {
+    id: text("id").primaryKey(), // UUID
+    accountId: text("account_id").references(() => adPlatformAccounts.id, { onDelete: "cascade" }),
+    platform: text("platform", { enum: ["meta", "google", "csv", "excel"] }).notNull(),
+    externalCampaignId: text("external_campaign_id").notNull(),
+    name: text("name").notNull(),
+    status: text("status").notNull().default("ACTIVE"),
+    objective: text("objective"),
+    dailyBudgetPaise: integer("daily_budget_paise"),
+    lifetimeBudgetPaise: integer("lifetime_budget_paise"),
+    startTime: integer("start_time", { mode: "timestamp_ms" }),
+    stopTime: integer("stop_time", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_campaigns_account_id_idx").on(t.accountId),
+    index("ad_campaigns_platform_external_idx").on(t.platform, t.externalCampaignId),
+    index("ad_campaigns_status_idx").on(t.status),
+  ]
+);
+
+/**
+ * 4. Ad Groups (Meta Ad Sets / Google Ad Groups)
+ */
+export const adAdGroups = sqliteTable(
+  "ad_ad_groups",
+  {
+    id: text("id").primaryKey(), // UUID
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => adCampaigns.id, { onDelete: "cascade" }),
+    externalAdGroupId: text("external_ad_group_id").notNull(),
+    name: text("name").notNull(),
+    status: text("status").notNull().default("ACTIVE"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_ad_groups_campaign_id_idx").on(t.campaignId),
+    index("ad_ad_groups_external_id_idx").on(t.externalAdGroupId),
+  ]
+);
+
+/**
+ * 5. Ads (Individual Advertisements)
+ */
+export const adAds = sqliteTable(
+  "ad_ads",
+  {
+    id: text("id").primaryKey(), // UUID
+    adGroupId: text("ad_group_id")
+      .notNull()
+      .references(() => adAdGroups.id, { onDelete: "cascade" }),
+    externalAdId: text("external_ad_id").notNull(),
+    name: text("name").notNull(),
+    status: text("status").notNull().default("ACTIVE"),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_ads_ad_group_id_idx").on(t.adGroupId),
+    index("ad_ads_external_id_idx").on(t.externalAdId),
+  ]
+);
+
+/**
+ * 6. Ad Lead Forms
+ */
+export const adLeadForms = sqliteTable(
+  "ad_lead_forms",
+  {
+    id: text("id").primaryKey(), // UUID
+    accountId: text("account_id").references(() => adPlatformAccounts.id, { onDelete: "cascade" }),
+    platform: text("platform", { enum: ["meta", "google"] }).notNull(),
+    externalFormId: text("external_form_id").notNull(),
+    name: text("name").notNull(),
+    status: text("status").notNull().default("ACTIVE"),
+    fieldMapping: text("field_mapping"), // JSON mapping provider fields to CRM lead properties
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_lead_forms_account_id_idx").on(t.accountId),
+    index("ad_lead_forms_external_id_idx").on(t.platform, t.externalFormId),
+  ]
+);
+
+/**
+ * 7. Incoming Leads
+ * Raw and normalized ingestion log from all advertising and spreadsheet sources.
+ */
+export const adIncomingLeads = sqliteTable(
+  "ad_incoming_leads",
+  {
+    id: text("id").primaryKey(), // UUID
+    platform: text("platform", { enum: ["meta", "google", "csv", "excel"] }).notNull(),
+    connectionId: text("connection_id").references(() => adPlatformConnections.id, { onDelete: "set null" }),
+    accountId: text("account_id").references(() => adPlatformAccounts.id, { onDelete: "set null" }),
+    campaignId: text("campaign_id").references(() => adCampaigns.id, { onDelete: "set null" }),
+    formId: text("form_id").references(() => adLeadForms.id, { onDelete: "set null" }),
+    externalLeadId: text("external_lead_id"),
+    rawPayload: text("raw_payload").notNull(), // JSON
+    normalizedPayload: text("normalized_payload"), // JSON
+    status: text("status", { enum: ["pending", "processed", "duplicate_detected", "failed", "quarantined"] })
+      .notNull()
+      .default("pending"),
+    duplicateOfLeadId: text("duplicate_of_lead_id").references(() => leads.id, { onDelete: "set null" }),
+    crmLeadId: text("crm_lead_id").references(() => leads.id, { onDelete: "set null" }),
+    errorMessage: text("error_message"),
+    processedAt: integer("processed_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_incoming_leads_platform_status_idx").on(t.platform, t.status),
+    index("ad_incoming_leads_external_lead_idx").on(t.platform, t.externalLeadId),
+    index("ad_incoming_leads_crm_lead_idx").on(t.crmLeadId),
+    index("ad_incoming_leads_created_at_idx").on(t.createdAt),
+  ]
+);
+
+/**
+ * 8. Webhook Events
+ * Audit trail of raw incoming webhook notifications from Meta / Google.
+ */
+export const adWebhookEvents = sqliteTable(
+  "ad_webhook_events",
+  {
+    id: text("id").primaryKey(), // UUID
+    platform: text("platform", { enum: ["meta", "google"] }).notNull(),
+    eventId: text("event_id"),
+    payload: text("payload").notNull(), // Raw JSON
+    status: text("status").notNull().default("received"),
+    errorMessage: text("error_message"),
+    processedAt: integer("processed_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_webhook_events_platform_event_idx").on(t.platform, t.eventId),
+    index("ad_webhook_events_status_created_idx").on(t.status, t.createdAt),
+  ]
+);
+
+/**
+ * 9. Sync Jobs
+ * Persistent background ingestion and sync jobs.
+ */
+export const adSyncJobs = sqliteTable(
+  "ad_sync_jobs",
+  {
+    id: text("id").primaryKey(), // UUID
+    platform: text("platform", { enum: ["meta", "google", "csv", "excel"] }).notNull(),
+    jobType: text("job_type").notNull(),
+    status: text("status", { enum: ["pending", "running", "completed", "failed", "retrying"] })
+      .notNull()
+      .default("pending"),
+    retryCount: integer("retry_count").notNull().default(0),
+    errorMessage: text("error_message"),
+    metadata: text("metadata"), // JSON
+    startedAt: integer("started_at", { mode: "timestamp_ms" }),
+    completedAt: integer("completed_at", { mode: "timestamp_ms" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_sync_jobs_platform_status_idx").on(t.platform, t.status),
+    index("ad_sync_jobs_created_at_idx").on(t.createdAt),
+  ]
+);
+
+/**
+ * 10. Sync Logs
+ * Diagnostics log for ad synchronization runs.
+ */
+export const adSyncLogs = sqliteTable(
+  "ad_sync_logs",
+  {
+    id: text("id").primaryKey(), // UUID
+    syncJobId: text("sync_job_id")
+      .notNull()
+      .references(() => adSyncJobs.id, { onDelete: "cascade" }),
+    level: text("level").notNull().default("info"),
+    message: text("message").notNull(),
+    context: text("context"), // JSON
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_sync_logs_sync_job_id_idx").on(t.syncJobId),
+    index("ad_sync_logs_created_at_idx").on(t.createdAt),
+  ]
+);
+
+/**
+ * 11. Campaign Assignments
+ * Deterministic lead distribution configuration per campaign.
+ */
+export const adCampaignAssignments = sqliteTable(
+  "ad_campaign_assignments",
+  {
+    id: text("id").primaryKey(), // UUID
+    campaignId: text("campaign_id").references(() => adCampaigns.id, { onDelete: "cascade" }),
+    method: text("method", { enum: ["single", "percentage", "manual", "unassigned"] })
+      .notNull()
+      .default("percentage"),
+    userId: text("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    allocatedPercentage: integer("allocated_percentage").notNull().default(0),
+    assignedCount: integer("assigned_count").notNull().default(0),
+    isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_campaign_assignments_campaign_id_idx").on(t.campaignId),
+    index("ad_campaign_assignments_user_id_idx").on(t.userId),
+    index("ad_campaign_assignments_active_idx").on(t.isActive),
+  ]
+);
+
+/**
+ * 12. Import Batches
+ * Sessions for CSV/Excel lead spreadsheet uploads.
+ */
+export const adImportBatches = sqliteTable(
+  "ad_import_batches",
+  {
+    id: text("id").primaryKey(), // UUID
+    fileName: text("file_name").notNull(),
+    fileSize: integer("file_size").notNull(),
+    totalRows: integer("total_rows").notNull().default(0),
+    importedCount: integer("imported_count").notNull().default(0),
+    duplicateCount: integer("duplicate_count").notNull().default(0),
+    failedCount: integer("failed_count").notNull().default(0),
+    status: text("status").notNull().default("completed"),
+    createdById: text("created_by_id")
+      .notNull()
+      .references(() => users.id),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+    updatedAt: integer("updated_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_import_batches_created_by_idx").on(t.createdById),
+    index("ad_import_batches_created_at_idx").on(t.createdAt),
+  ]
+);
+
+/**
+ * 13. Import Rows
+ * Detailed row-by-row audit for spreadsheet imports.
+ */
+export const adImportRows = sqliteTable(
+  "ad_import_rows",
+  {
+    id: text("id").primaryKey(), // UUID
+    batchId: text("batch_id")
+      .notNull()
+      .references(() => adImportBatches.id, { onDelete: "cascade" }),
+    rowNumber: integer("row_number").notNull(),
+    rawData: text("raw_data").notNull(), // JSON
+    status: text("status").notNull().default("pending"),
+    errorMessage: text("error_message"),
+    crmLeadId: text("crm_lead_id").references(() => leads.id, { onDelete: "set null" }),
+    createdAt: integer("created_at", { mode: "timestamp_ms" })
+      .notNull()
+      .default(sql`(strftime('%s', 'now') * 1000)`),
+  },
+  (t) => [
+    index("ad_import_rows_batch_id_idx").on(t.batchId),
+    index("ad_import_rows_crm_lead_id_idx").on(t.crmLeadId),
+  ]
+);
+
+// Relational Definitions
+export const adPlatformConnectionsRelations = relations(adPlatformConnections, ({ one, many }) => ({
+  connectedBy: one(users, {
+    fields: [adPlatformConnections.connectedById],
+    references: [users.id],
+  }),
+  accounts: many(adPlatformAccounts),
+}));
+
+export const adPlatformAccountsRelations = relations(adPlatformAccounts, ({ one, many }) => ({
+  connection: one(adPlatformConnections, {
+    fields: [adPlatformAccounts.connectionId],
+    references: [adPlatformConnections.id],
+  }),
+  campaigns: many(adCampaigns),
+  leadForms: many(adLeadForms),
+}));
+
+export const adCampaignsRelations = relations(adCampaigns, ({ one, many }) => ({
+  account: one(adPlatformAccounts, {
+    fields: [adCampaigns.accountId],
+    references: [adPlatformAccounts.id],
+  }),
+  adGroups: many(adAdGroups),
+  assignments: many(adCampaignAssignments),
+}));
+
+export const adAdGroupsRelations = relations(adAdGroups, ({ one, many }) => ({
+  campaign: one(adCampaigns, {
+    fields: [adAdGroups.campaignId],
+    references: [adCampaigns.id],
+  }),
+  ads: many(adAds),
+}));
+
+export const adAdsRelations = relations(adAds, ({ one }) => ({
+  adGroup: one(adAdGroups, {
+    fields: [adAds.adGroupId],
+    references: [adAdGroups.id],
+  }),
+}));
+
+export const adCampaignAssignmentsRelations = relations(adCampaignAssignments, ({ one }) => ({
+  campaign: one(adCampaigns, {
+    fields: [adCampaignAssignments.campaignId],
+    references: [adCampaigns.id],
+  }),
+  user: one(users, {
+    fields: [adCampaignAssignments.userId],
+    references: [users.id],
+  }),
+}));
+
+export const adIncomingLeadsRelations = relations(adIncomingLeads, ({ one }) => ({
+  campaign: one(adCampaigns, {
+    fields: [adIncomingLeads.campaignId],
+    references: [adCampaigns.id],
+  }),
+  crmLead: one(leads, {
+    fields: [adIncomingLeads.crmLeadId],
+    references: [leads.id],
+  }),
+  duplicateOfLead: one(leads, {
+    fields: [adIncomingLeads.duplicateOfLeadId],
+    references: [leads.id],
+  }),
+}));
+
+export const adImportBatchesRelations = relations(adImportBatches, ({ one, many }) => ({
+  createdBy: one(users, {
+    fields: [adImportBatches.createdById],
+    references: [users.id],
+  }),
+  rows: many(adImportRows),
+}));
+
+export const adImportRowsRelations = relations(adImportRows, ({ one }) => ({
+  batch: one(adImportBatches, {
+    fields: [adImportRows.batchId],
+    references: [adImportBatches.id],
+  }),
+  crmLead: one(leads, {
+    fields: [adImportRows.crmLeadId],
+    references: [leads.id],
+  }),
+}));
