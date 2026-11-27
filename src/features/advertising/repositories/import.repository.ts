@@ -1,11 +1,13 @@
 import { db } from "@/db";
-import { eq, and, desc, lt } from "drizzle-orm";
+import { eq, and, desc, lt, asc } from "drizzle-orm";
 import { adImportBatches, adImportRows, users } from "@/db/schema";
 import { AppError } from "@/lib/errors/AppError";
 import { recordAuditLog } from "@/features/audit/services/audit.service";
 import { FILE_UPLOAD_CONFIG, IMPORT_BATCH_STATUS } from "../constants";
 import { canonicalJsonStringify } from "../services/file-validator.service";
 import type { FlatStagingRow } from "../services/file-parser.service";
+import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
+import { validateMappingAgainstHeaders } from "../services/column-mapping.service";
 
 export interface CreateDraftBatchInput {
   id?: string;
@@ -386,6 +388,7 @@ export async function getImportBatchById(batchId: string) {
       fileSize: adImportBatches.fileSize,
       selectedSheet: adImportBatches.selectedSheet,
       headerRowNumber: adImportBatches.headerRowNumber,
+      columnMapping: adImportBatches.columnMapping,
       totalRows: adImportBatches.totalRows,
       importedCount: adImportBatches.importedCount,
       duplicateCount: adImportBatches.duplicateCount,
@@ -443,5 +446,158 @@ export async function getImportBatchesList(page: number = 1, limit: number = 10)
     page,
     limit,
     totalPages: Math.ceil(totalCountResult.length / limit),
+  };
+}
+
+function assertBatchAccess(
+  batch: { createdById: string },
+  userId: string,
+  canManageAll: boolean,
+  actionLabel: string
+) {
+  if (batch.createdById !== userId && !canManageAll) {
+    throw new AppError(`You do not have permission to ${actionLabel} this import batch.`, 403, "FORBIDDEN");
+  }
+}
+
+function parseRawRowObject(rawData: string): Record<string, string> {
+  try {
+    const parsed = JSON.parse(rawData);
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Fetches batch metadata, detected headers, top-5 sample staged rows, and any saved column mapping.
+ */
+export async function getBatchMappingContext(
+  batchId: string,
+  userId: string,
+  canManageAll: boolean = false
+) {
+  const batch = await getImportBatchById(batchId);
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  assertBatchAccess(batch, userId, canManageAll, "view");
+
+  const sampleRecords = await db
+    .select({
+      rowNumber: adImportRows.rowNumber,
+      sheetName: adImportRows.sheetName,
+      rawData: adImportRows.rawData,
+    })
+    .from(adImportRows)
+    .where(eq(adImportRows.batchId, batchId))
+    .orderBy(asc(adImportRows.rowNumber))
+    .limit(5);
+
+  const sampleRows = sampleRecords.map((row) => ({
+    rowNumber: row.rowNumber,
+    sheetName: row.sheetName,
+    data: parseRawRowObject(row.rawData),
+  }));
+
+  const headers = sampleRows.length > 0 ? Object.keys(sampleRows[0].data) : [];
+
+  let savedMapping: ColumnMappingConfig | null = null;
+  if (batch.columnMapping) {
+    try {
+      savedMapping = JSON.parse(batch.columnMapping) as ColumnMappingConfig;
+    } catch {
+      savedMapping = null;
+    }
+  }
+
+  return {
+    batch: {
+      id: batch.id,
+      fileName: batch.fileName,
+      fileSize: batch.fileSize,
+      selectedSheet: batch.selectedSheet,
+      headerRowNumber: batch.headerRowNumber,
+      totalRows: batch.totalRows,
+      status: batch.status,
+    },
+    headers,
+    sampleRows,
+    savedMapping,
+  };
+}
+
+/**
+ * Validates and persists confirmed column mapping on a staged import batch.
+ */
+export async function saveBatchColumnMapping(
+  batchId: string,
+  userId: string,
+  canManageAll: boolean,
+  config: ColumnMappingConfig
+) {
+  const batch = await db
+    .select()
+    .from(adImportBatches)
+    .where(eq(adImportBatches.id, batchId))
+    .get();
+
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  assertBatchAccess(batch, userId, canManageAll, "configure");
+
+  if (batch.status !== IMPORT_BATCH_STATUS.STAGED) {
+    throw new AppError(
+      `Column mapping can only be updated for staged batches (current status: ${batch.status}).`,
+      409,
+      "INVALID_BATCH_STATUS"
+    );
+  }
+
+  const firstRow = await db
+    .select({ rawData: adImportRows.rawData })
+    .from(adImportRows)
+    .where(eq(adImportRows.batchId, batchId))
+    .orderBy(asc(adImportRows.rowNumber))
+    .limit(1)
+    .get();
+
+  if (!firstRow) {
+    throw new AppError("No staged rows found for this import batch.", 400, "EMPTY_STAGED_BATCH");
+  }
+
+  const batchHeaders = Object.keys(parseRawRowObject(firstRow.rawData));
+  validateMappingAgainstHeaders(config, batchHeaders);
+
+  const serialized = JSON.stringify(config);
+  const [updated] = await db
+    .update(adImportBatches)
+    .set({
+      columnMapping: serialized,
+      updatedAt: new Date(),
+    })
+    .where(eq(adImportBatches.id, batchId))
+    .returning();
+
+  await recordAuditLog({
+    userId,
+    action: "advertising:import_mapping_saved",
+    entityType: "ad_import_batch",
+    entityId: batchId,
+    newData: {
+      fileName: batch.fileName,
+      mappedColumnCount: Object.keys(config.mappings).length,
+      mappings: config.mappings,
+      defaults: config.defaults ?? null,
+    },
+  });
+
+  return {
+    batchId: updated.id,
+    columnMapping: config,
+    updatedAt: updated.updatedAt,
   };
 }

@@ -1,4 +1,5 @@
 import type { AdvertisingPlatform, NormalizedLead } from "../types";
+import { formatLocationNotes } from "./column-mapping.service";
 
 /**
  * Normalizes phone numbers to standard 10-digit Indian mobile format
@@ -104,7 +105,17 @@ export function normalizeLeadPayload(
 
   // Resolve Requirements & Notes
   const requirements = getField("requirements", "requirement", "message", "inquiry", "service_needed", "service");
-  const notes = getField("notes", "note", "comments", "comment", "description");
+  const baseNotes = getField("notes", "note", "comments", "comment", "description");
+
+  // Append structured location fields (city, state, address) to notes if present and not already appended
+  const city = getField("city", "town");
+  const state = getField("state", "province");
+  const address = getField("address", "street_address", "streetAddress");
+  const locationNote = formatLocationNotes({ city, state, address });
+  const notes =
+    locationNote && (!baseNotes || !baseNotes.includes(locationNote))
+      ? [baseNotes, locationNote].filter(Boolean).join("\n")
+      : baseNotes;
 
   // Resolve Advertising Metadata
   const externalLeadId = getField("external_lead_id", "externalLeadId", "id", "lead_id", "leadId");

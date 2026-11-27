@@ -2,7 +2,7 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "@/db";
 import { users, adImportBatches, adImportRows } from "@/db/schema";
-import { eq, and } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import {
   createDraftImportBatch,
   lockBatchForUpload,
@@ -10,6 +10,8 @@ import {
   getActiveImportSession,
   cancelImportBatch,
   markBatchFailed,
+  getBatchMappingContext,
+  saveBatchColumnMapping,
 } from "./import.repository";
 import { IMPORT_BATCH_STATUS } from "../constants";
 
@@ -55,7 +57,7 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
       async () => {
         await lockBatchForUpload(batch.id, userId, 5000, "concurrent_test.csv");
       },
-      (err: any) => err.errorCode === "BATCH_ALREADY_STAGING"
+      (err: unknown) => (err as { errorCode?: string })?.errorCode === "BATCH_ALREADY_STAGING"
     );
   });
 
@@ -152,7 +154,7 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
       async () => {
         await stageUnifiedRowsInChunks(batch.id, alteredRows);
       },
-      (err: any) => err.errorCode === "STAGING_DATA_MISMATCH"
+      (err: unknown) => (err as { errorCode?: string })?.errorCode === "STAGING_DATA_MISMATCH"
     );
   });
 
@@ -215,5 +217,63 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
     assert.equal(active.canResume, true);
     assert.equal(active.requiresReupload, false);
     assert.equal(active.batch.id, batch.id);
+  });
+
+  it("getBatchMappingContext and saveBatchColumnMapping persist and validate column mappings", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "mapping_test.csv",
+      fileSize: 2500,
+      userId,
+    });
+    await lockBatchForUpload(batch.id, userId, 2500, "mapping_test.csv");
+    await stageUnifiedRowsInChunks(batch.id, [
+      {
+        sheetName: "default",
+        rowNumber: 2,
+        rawData: { "Customer Name": "Priya Verma", Mobile: "9876501234", City: "Bengaluru" },
+      },
+      {
+        sheetName: "default",
+        rowNumber: 3,
+        rawData: { "Customer Name": "Rohan Das", Mobile: "9876505678", City: "Mumbai" },
+      },
+    ]);
+
+    const initialCtx = await getBatchMappingContext(batch.id, userId, false);
+    assert.deepEqual(initialCtx.headers, ["Customer Name", "Mobile", "City"]);
+    assert.equal(initialCtx.sampleRows.length, 2);
+    assert.equal(initialCtx.savedMapping, null);
+
+    // Reject mapping with unknown header
+    await assert.rejects(
+      async () => {
+        await saveBatchColumnMapping(batch.id, userId, false, {
+          mappings: { "Unknown Column": "name", Mobile: "phone" },
+        });
+      },
+      (err: unknown) => (err as { errorCode?: string })?.errorCode === "INVALID_COLUMN_MAPPING"
+    );
+
+    // Save valid mapping
+    const saved = await saveBatchColumnMapping(batch.id, userId, false, {
+      mappings: { "Customer Name": "name", Mobile: "phone", City: "city" },
+      defaults: { campaignName: "Q4 Solar", sourceDetails: "CSV Upload" },
+    });
+
+    assert.equal(saved.batchId, batch.id);
+    assert.equal(saved.columnMapping.mappings["Customer Name"], "name");
+
+    // Verify persistence on reload
+    const reloadedCtx = await getBatchMappingContext(batch.id, userId, false);
+    assert.equal(reloadedCtx.savedMapping?.mappings["Customer Name"], "name");
+    assert.equal(reloadedCtx.savedMapping?.defaults?.campaignName, "Q4 Solar");
+
+    // Unauthorized user without manage permission cannot access
+    await assert.rejects(
+      async () => {
+        await getBatchMappingContext(batch.id, "other-user-id", false);
+      },
+      (err: unknown) => (err as { errorCode?: string })?.errorCode === "FORBIDDEN"
+    );
   });
 });

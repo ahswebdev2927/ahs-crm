@@ -13,8 +13,10 @@ import {
   FileSpreadsheet,
 } from "lucide-react";
 import { FileUploadDropzone, type UploadSuccessData } from "./file-upload-dropzone";
+import { ColumnMappingStep } from "./column-mapping-step";
 import { getActiveImportSessionAction, cancelImportBatchAction } from "../actions/import.actions";
 import type { InspectResult } from "../services/file-parser.service";
+import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
 import { uploadAndStageSpreadsheetFile } from "../utils/upload-spreadsheet";
 
 interface StagedSessionState {
@@ -50,6 +52,7 @@ interface RecoveredBatchData {
 
 export function ImportWizard() {
   const [stagedSession, setStagedSession] = React.useState<StagedSessionState | null>(null);
+  const [confirmedMapping, setConfirmedMapping] = React.useState<ColumnMappingConfig | null>(null);
   const [pendingInspection, setPendingInspection] = React.useState<PendingInspectionState | null>(null);
   const [recoveryPrompt, setRecoveryPrompt] = React.useState<{
     canResume: boolean;
@@ -185,6 +188,7 @@ export function ImportWizard() {
 
   const handleUploadSuccess = (data: UploadSuccessData) => {
     setPendingInspection(null);
+    setConfirmedMapping(null);
     setStagedSession({
       batchId: data.batchId,
       fileName: data.fileName,
@@ -203,6 +207,7 @@ export function ImportWizard() {
     try {
       await cancelImportBatchAction(stagedSession.batchId);
       setStagedSession(null);
+      setConfirmedMapping(null);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : "Failed to cancel import batch.");
     } finally {
@@ -218,7 +223,7 @@ export function ImportWizard() {
     { number: 5, label: "Import Confirmation" },
   ];
 
-  const currentStep = stagedSession ? 3 : pendingInspection ? 2 : 1;
+  const currentStep = confirmedMapping ? 4 : stagedSession ? 3 : pendingInspection ? 2 : 1;
   const activeInspectSheet = pendingInspection?.inspectResult.sheets.find(
     (s) => s.name === pendingInspection.selectedSheet
   );
@@ -498,79 +503,50 @@ export function ImportWizard() {
         </div>
       )}
 
-      {/* Staged Batch Summary (Ready for Phase 1.3 Column Mapping) */}
-      {stagedSession && (
-        <div className="border border-border rounded-xl bg-card p-6 space-y-6">
-          <div className="flex items-start justify-between">
+      {/* Step 3: Column Mapping */}
+      {stagedSession && !confirmedMapping && (
+        <ColumnMappingStep
+          batchId={stagedSession.batchId}
+          onCancelBatch={handleCancelActiveSession}
+          isCancelling={isCancelling}
+          onMappingSaved={(config) => setConfirmedMapping(config)}
+        />
+      )}
+
+      {/* Step 4 Handoff: Ready for Phase 1.4 Validation & Preview */}
+      {stagedSession && confirmedMapping && (
+        <div className="border border-border rounded-xl bg-card p-6 space-y-5">
+          <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="h-10 w-10 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
                 <CheckCircle2 className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-foreground">Worksheet Staged Successfully</h3>
+                <h3 className="text-sm font-semibold text-foreground">Column Mapping Saved</h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   Batch <span className="font-mono text-foreground font-medium">{stagedSession.batchId.slice(0, 8)}</span>{" "}
-                  • {stagedSession.totalRows} data rows staged from{" "}
-                  <span className="font-medium text-foreground">{stagedSession.selectedSheet}</span> (header row{" "}
-                  {stagedSession.headerRowNumber})
+                  • {Object.keys(confirmedMapping.mappings).length} columns mapped across {stagedSession.totalRows} staged rows.
                 </p>
               </div>
             </div>
-
             <button
               type="button"
-              onClick={handleCancelActiveSession}
-              disabled={isCancelling}
-              className="text-xs font-medium text-destructive hover:text-destructive/80 transition-colors"
+              onClick={() => setConfirmedMapping(null)}
+              className="text-xs font-medium text-primary hover:underline"
             >
-              Discard Batch
+              Edit Mapping
             </button>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="p-3.5 rounded-lg border border-border/80 bg-muted/30 space-y-1">
-              <p className="text-muted-foreground font-medium">Source File</p>
-              <p className="font-semibold text-foreground truncate">{stagedSession.fileName}</p>
-            </div>
-            <div className="p-3.5 rounded-lg border border-border/80 bg-muted/30 space-y-1">
-              <p className="text-muted-foreground font-medium">Selected Worksheet</p>
-              <p className="font-semibold text-foreground truncate">{stagedSession.selectedSheet}</p>
-            </div>
-            <div className="p-3.5 rounded-lg border border-border/80 bg-muted/30 space-y-1">
-              <p className="text-muted-foreground font-medium">Staged Data Rows</p>
-              <p className="font-semibold text-foreground">{stagedSession.totalRows} rows</p>
-            </div>
-          </div>
-
-          <div className="space-y-3 pt-2 border-t border-border/60">
-            <h4 className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-              <Table className="h-3.5 w-3.5 text-primary" />
-              <span>Detected Column Headers</span>
-            </h4>
-
-            <div className="space-y-2">
-              {stagedSession.sheets.map((sheet) => (
-                <div key={sheet.name} className="p-3.5 rounded-lg border border-border/70 bg-card space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold text-foreground">{sheet.name}</span>
-                    <span className="text-muted-foreground font-medium">{sheet.rowCount} rows</span>
-                  </div>
-
-                  {sheet.headers.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5 pt-1">
-                      {sheet.headers.map((header) => (
-                        <span
-                          key={header}
-                          className="px-2 py-0.5 bg-muted text-muted-foreground rounded text-[11px] font-mono border border-border/50"
-                        >
-                          {header}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
+          <div className="flex flex-wrap gap-2 pt-2 border-t border-border/60">
+            {Object.entries(confirmedMapping.mappings).map(([source, target]) => (
+              <span
+                key={source}
+                className="px-2.5 py-1 rounded-md border border-border bg-muted/40 text-xs font-mono text-foreground"
+              >
+                {source} → <span className="text-primary font-semibold">{target}</span>
+              </span>
+            ))}
           </div>
 
           <div className="flex items-center justify-between pt-4 border-t border-border/60">
@@ -583,17 +559,9 @@ export function ImportWizard() {
               Cancel Import
             </button>
             <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground hidden sm:inline">
-                Phase 1.2 Parsing Complete
+              <span className="text-xs text-muted-foreground">
+                Ready for Phase 1.4 Validation & Preview
               </span>
-              <button
-                type="button"
-                className="px-4 py-2 text-xs font-medium bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-1.5"
-                title="Phase 1.3 Column Mapping will connect to this staged batch"
-              >
-                <span>Continue to Column Mapping</span>
-                <ArrowRight className="h-3.5 w-3.5" />
-              </button>
             </div>
           </div>
         </div>

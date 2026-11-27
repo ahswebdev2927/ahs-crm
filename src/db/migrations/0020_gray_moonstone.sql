@@ -1,0 +1,1 @@
+ALTER TABLE `ad_import_batches` ADD `column_mapping` text;

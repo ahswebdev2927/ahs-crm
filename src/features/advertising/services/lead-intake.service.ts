@@ -174,8 +174,13 @@ export async function ingestLead(
   const stageId = await resolveInitialStageId();
 
   // 7. Compose Source String
+  const rawSource =
+    typeof rawPayload.source === "string" && rawPayload.source.trim() !== ""
+      ? rawPayload.source.trim()
+      : null;
   const sourceLabel =
     options.sourceLabel ||
+    rawSource ||
     (normalizedLead.campaignName
       ? `${options.platform === "meta" ? "Meta Ads" : options.platform === "google" ? "Google Ads" : options.platform.toUpperCase()}: ${normalizedLead.campaignName}`
       : `${options.platform === "meta" ? "Meta Ads" : options.platform === "google" ? "Google Ads" : options.platform.toUpperCase()}`);
@@ -287,8 +292,8 @@ export async function ingestLead(
       assignedOwnerId,
       isDuplicate: false,
     };
-  } catch (err: any) {
-    const errorMsg = err?.message || String(err);
+  } catch (err: unknown) {
+    const errorMsg = err instanceof Error ? err.message : String(err);
     logger.error({ err, incomingLeadId, normalizedLead }, "Failed to persist CRM lead record");
 
     await db
