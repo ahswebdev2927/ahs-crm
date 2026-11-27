@@ -335,6 +335,8 @@ export const adImportBatches = sqliteTable(
     id: text("id").primaryKey(), // UUID
     fileName: text("file_name").notNull(),
     fileSize: integer("file_size").notNull(),
+    selectedSheet: text("selected_sheet"),
+    headerRowNumber: integer("header_row_number"),
     totalRows: integer("total_rows").notNull().default(0),
     importedCount: integer("imported_count").notNull().default(0),
     duplicateCount: integer("duplicate_count").notNull().default(0),

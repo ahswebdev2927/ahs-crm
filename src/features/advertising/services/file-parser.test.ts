@@ -1,9 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import ExcelJS from "exceljs";
-import { parseSpreadsheetComplete } from "./file-parser.service";
+import { inspectSpreadsheet, parseSpreadsheetComplete } from "./file-parser.service";
 
-describe("Phase 1.1 - File Parser Service Unit Tests", () => {
+describe("Phase 1.1 & 1.2 - File Parser Service Unit Tests", () => {
   describe("CSV Parsing", () => {
     it("parses valid CSV, retains 1-based line numbers, and excludes header from row count", async () => {
       const csv = "Full Name,Phone,Email\nRahul Sharma,+919876543210,rahul@example.com\nPriya Patel,+919876543211,priya@example.com\n";
@@ -12,11 +12,12 @@ describe("Phase 1.1 - File Parser Service Unit Tests", () => {
       const result = await parseSpreadsheetComplete(buffer, "test_leads.csv");
 
       assert.equal(result.fileType, "csv");
+      assert.equal(result.selectedSheet, "default");
+      assert.equal(result.headerRowNumber, 1);
       assert.equal(result.totalRows, 2, "Must contain exactly 2 data rows");
       assert.equal(result.sheets.length, 1);
       assert.deepEqual(result.sheets[0].headers, ["Full Name", "Phone", "Email"]);
 
-      // Verify row numbering starts at row 2
       assert.equal(result.flattenedRows[0].rowNumber, 2);
       assert.equal(result.flattenedRows[0].rawData["Full Name"], "Rahul Sharma");
       assert.equal(result.flattenedRows[0].rawData["Phone"], "+919876543210");
@@ -25,14 +26,102 @@ describe("Phase 1.1 - File Parser Service Unit Tests", () => {
       assert.equal(result.flattenedRows[1].rawData["Full Name"], "Priya Patel");
     });
 
-    it("filters out completely empty rows in CSV", async () => {
+    it("parses quoted values, escaped quotes, embedded newlines, UTF-8 BOM, and Unicode text", async () => {
+      const csvWithBom =
+        '\uFEFF"Full Name","Phone","Notes"\n' +
+        '"आरव शर्मा, Jr.","+919876543210","Interested in ""Solar Panel""\nCall after 5 PM"\n';
+      const buffer = Buffer.from(csvWithBom, "utf-8");
+
+      const result = await parseSpreadsheetComplete(buffer, "utf8_bom_quoted.csv");
+
+      assert.deepEqual(result.sheets[0].headers, ["Full Name", "Phone", "Notes"]);
+      assert.equal(result.totalRows, 1);
+      assert.equal(result.flattenedRows[0].rowNumber, 2);
+      assert.equal(result.flattenedRows[0].rawData["Full Name"], "आरव शर्मा, Jr.");
+      assert.equal(
+        result.flattenedRows[0].rawData["Notes"],
+        'Interested in "Solar Panel"\nCall after 5 PM'
+      );
+    });
+
+    it("filters out completely empty rows in CSV while preserving physical line numbers", async () => {
       const csv = "Full Name,Phone\nAlice,+911111111111\n   ,   \n\nBob,+912222222222\n";
       const buffer = Buffer.from(csv, "utf-8");
 
       const result = await parseSpreadsheetComplete(buffer, "leads_with_empty_lines.csv");
-      assert.equal(result.totalRows, 2, "Must skip empty lines and only count 2 valid data rows");
+      assert.equal(result.totalRows, 2);
+      assert.equal(result.flattenedRows[0].rowNumber, 2);
       assert.equal(result.flattenedRows[0].rawData["Full Name"], "Alice");
+      assert.equal(result.flattenedRows[1].rowNumber, 5);
       assert.equal(result.flattenedRows[1].rawData["Full Name"], "Bob");
+    });
+
+    it("auto-skips leading empty rows and supports explicit headerRowNumber override", async () => {
+      const csv = "\nCampaign Report 2026\nName,Phone,City\nAnanya,+919888888888,Pune\n";
+      const buffer = Buffer.from(csv, "utf-8");
+
+      const result = await parseSpreadsheetComplete(buffer, "banner_row.csv", {
+        headerRowNumber: 3,
+      });
+
+      assert.equal(result.headerRowNumber, 3);
+      assert.deepEqual(result.sheets[0].headers, ["Name", "Phone", "City"]);
+      assert.equal(result.totalRows, 1);
+      assert.equal(result.flattenedRows[0].rowNumber, 4);
+      assert.equal(result.flattenedRows[0].rawData["City"], "Pune");
+    });
+
+    it("rejects duplicate headers (case-insensitive trimmed) with DUPLICATE_HEADERS", async () => {
+      const csv = "Full Name,Phone, phone \nRahul,+919876543210,+919876543211\n";
+      const buffer = Buffer.from(csv, "utf-8");
+
+      await assert.rejects(
+        async () => {
+          await parseSpreadsheetComplete(buffer, "dup_headers.csv");
+        },
+        (err: { errorCode?: string }) => err.errorCode === "DUPLICATE_HEADERS"
+      );
+    });
+
+    it("pads missing trailing cells and rejects extra non-empty columns with COLUMN_COUNT_MISMATCH", async () => {
+      const validShortRowCsv = "Name,Phone,Email\nKiran,+919111111111\n";
+      const validResult = await parseSpreadsheetComplete(Buffer.from(validShortRowCsv, "utf-8"), "short.csv");
+      assert.equal(validResult.flattenedRows[0].rawData["Email"], "");
+
+      const extraColCsv = "Name,Phone\nKiran,+919111111111,unexpected_extra_value\n";
+      await assert.rejects(
+        async () => {
+          await parseSpreadsheetComplete(Buffer.from(extraColCsv, "utf-8"), "extra_col.csv");
+        },
+        (err: { errorCode?: string; message?: string }) =>
+          err.errorCode === "COLUMN_COUNT_MISMATCH" && Boolean(err.message?.includes("Row 2"))
+      );
+    });
+
+    it("rejects malformed CSV quotes and invalid UTF-8 / null-byte payloads", async () => {
+      const unclosedQuoteCsv = 'Name,Phone\n"Unclosed Name,+919876543210\n';
+      await assert.rejects(
+        async () => {
+          await parseSpreadsheetComplete(Buffer.from(unclosedQuoteCsv, "utf-8"), "bad_quotes.csv");
+        },
+        (err: { errorCode?: string }) => err.errorCode === "CSV_PARSE_ERROR"
+      );
+
+      const nullByteBuffer = Buffer.from("Name,Phone\x00\nTest,123", "utf-8");
+      await assert.rejects(
+        async () => {
+          await parseSpreadsheetComplete(nullByteBuffer, "binary.csv");
+        },
+        (err: { errorCode?: string }) => err.errorCode === "MALFORMED_CSV_ENCODING"
+      );
+
+      const invalidUtf8Buffer = Buffer.from([0x4e, 0x61, 0x6d, 0x65, 0xff, 0xfe, 0x0a, 0x41]);
+      await assert.rejects(
+        async () => {
+          await parseSpreadsheetComplete(invalidUtf8Buffer, "latin1_invalid.csv");
+        },
+        (err: { errorCode?: string }) => err.errorCode === "INVALID_UTF8_ENCODING"
+      );
     });
 
     it("rejects header-only CSV with EMPTY_DATA_ROWS", async () => {
@@ -43,7 +132,7 @@ describe("Phase 1.1 - File Parser Service Unit Tests", () => {
         async () => {
           await parseSpreadsheetComplete(buffer, "empty_data.csv");
         },
-        (err: any) => err.errorCode === "EMPTY_DATA_ROWS"
+        (err: { errorCode?: string }) => err.errorCode === "EMPTY_DATA_ROWS"
       );
     });
 
@@ -72,23 +161,21 @@ describe("Phase 1.1 - File Parser Service Unit Tests", () => {
         async () => {
           await parseSpreadsheetComplete(buffer, "1101_rows.csv");
         },
-        (err: any) => err.errorCode === "ROW_LIMIT_EXCEEDED"
+        (err: { errorCode?: string }) => err.errorCode === "ROW_LIMIT_EXCEEDED"
       );
     });
   });
 
-  describe("XLSX Parsing & Multi-Sheet Flattening", () => {
-    it("parses multi-sheet workbook and flattens into single sequence with sheet identifiers", async () => {
+  describe("XLSX Inspection & Single-Worksheet Selection", () => {
+    it("inspects multi-sheet workbook without staging and parses ONLY the selected worksheet", async () => {
       const workbook = new ExcelJS.Workbook();
 
-      // Sheet 1: 3 rows
       const sheet1 = workbook.addWorksheet("Campaign_Alpha");
       sheet1.addRow(["Customer Name", "Contact"]);
       sheet1.addRow(["Alpha User 1", "+919111111111"]);
       sheet1.addRow(["Alpha User 2", "+919222222222"]);
       sheet1.addRow(["Alpha User 3", "+919333333333"]);
 
-      // Sheet 2: 2 rows
       const sheet2 = workbook.addWorksheet("Campaign_Beta");
       sheet2.addRow(["Customer Name", "Contact"]);
       sheet2.addRow(["Beta User 1", "+919444444444"]);
@@ -97,25 +184,65 @@ describe("Phase 1.1 - File Parser Service Unit Tests", () => {
       const uint8 = await workbook.xlsx.writeBuffer();
       const buffer = Buffer.from(uint8);
 
-      const result = await parseSpreadsheetComplete(buffer, "multi_campaign.xlsx");
+      // 1. Inspect returns metadata for both sheets
+      const inspectResult = await inspectSpreadsheet(buffer, "multi_campaign.xlsx");
+      assert.equal(inspectResult.fileType, "xlsx");
+      assert.equal(inspectResult.sheets.length, 2);
+      assert.equal(inspectResult.sheets[0].name, "Campaign_Alpha");
+      assert.equal(inspectResult.sheets[0].estimatedRowCount, 3);
+      assert.equal(inspectResult.sheets[1].name, "Campaign_Beta");
+      assert.equal(inspectResult.sheets[1].estimatedRowCount, 2);
 
-      assert.equal(result.fileType, "xlsx");
-      assert.equal(result.totalRows, 5, "Total data rows across all sheets must be 5");
-      assert.equal(result.sheets.length, 2);
+      // 2. Calling parseSpreadsheetComplete without selectedSheet on multi-sheet workbook is rejected
+      await assert.rejects(
+        async () => {
+          await parseSpreadsheetComplete(buffer, "multi_campaign.xlsx");
+        },
+        (err: { errorCode?: string }) => err.errorCode === "WORKSHEET_SELECTION_REQUIRED"
+      );
 
-      assert.equal(result.sheets[0].name, "Campaign_Alpha");
-      assert.equal(result.sheets[0].rowCount, 3);
-      assert.equal(result.sheets[1].name, "Campaign_Beta");
-      assert.equal(result.sheets[1].rowCount, 2);
+      // 3. Selecting Campaign_Beta stages ONLY Campaign_Beta rows
+      const parsedBeta = await parseSpreadsheetComplete(buffer, "multi_campaign.xlsx", {
+        selectedSheet: "Campaign_Beta",
+      });
+      assert.equal(parsedBeta.selectedSheet, "Campaign_Beta");
+      assert.equal(parsedBeta.totalRows, 2);
+      assert.equal(parsedBeta.flattenedRows[0].sheetName, "Campaign_Beta");
+      assert.equal(parsedBeta.flattenedRows[0].rowNumber, 2);
+      assert.equal(parsedBeta.flattenedRows[0].rawData["Customer Name"], "Beta User 1");
 
-      // Check flattened records preserve worksheet name and row number
-      assert.equal(result.flattenedRows[0].sheetName, "Campaign_Alpha");
-      assert.equal(result.flattenedRows[0].rowNumber, 2);
-      assert.equal(result.flattenedRows[0].rawData["Customer Name"], "Alpha User 1");
+      // 4. Unknown worksheet name is rejected
+      await assert.rejects(
+        async () => {
+          await parseSpreadsheetComplete(buffer, "multi_campaign.xlsx", {
+            selectedSheet: "NonExistentSheet",
+          });
+        },
+        (err: { errorCode?: string }) => err.errorCode === "WORKSHEET_NOT_FOUND"
+      );
+    });
 
-      assert.equal(result.flattenedRows[3].sheetName, "Campaign_Beta");
-      assert.equal(result.flattenedRows[3].rowNumber, 2);
-      assert.equal(result.flattenedRows[3].rawData["Customer Name"], "Beta User 1");
+    it("preserves sparse column alignment and extracts rich-text and formula cell values", async () => {
+      const workbook = new ExcelJS.Workbook();
+      const sheet = workbook.addWorksheet("Leads");
+      // Empty col A, headers in col B and col C
+      sheet.getRow(2).values = [undefined, "Full Name", "Phone"];
+      sheet.getRow(3).getCell(2).value = {
+        richText: [{ text: "Rohan " }, { text: "Mehta" }],
+      };
+      sheet.getRow(3).getCell(3).value = {
+        formula: '"+" & "919876543210"',
+        result: "+919876543210",
+      };
+
+      const buffer = Buffer.from(await workbook.xlsx.writeBuffer());
+      const result = await parseSpreadsheetComplete(buffer, "sparse_richtext.xlsx");
+
+      assert.equal(result.headerRowNumber, 2);
+      assert.deepEqual(result.sheets[0].headers, ["Column_1", "Full Name", "Phone"]);
+      assert.equal(result.flattenedRows[0].rowNumber, 3);
+      assert.equal(result.flattenedRows[0].rawData["Full Name"], "Rohan Mehta");
+      assert.equal(result.flattenedRows[0].rawData["Phone"], "+919876543210");
     });
   });
 });

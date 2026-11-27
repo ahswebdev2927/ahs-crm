@@ -172,6 +172,42 @@ export function canonicalJsonStringify(obj: Record<string, unknown>): string {
 }
 
 /**
+ * Validates CSV buffer encoding (rejects null bytes / invalid UTF-8) and strips UTF-8 BOM.
+ */
+export function validateCsvEncoding(buffer: Buffer): string {
+  if (!buffer || buffer.length === 0) {
+    throw new AppError("The uploaded CSV file is empty (0 bytes).", 400, "EMPTY_FILE");
+  }
+
+  if (buffer.includes(0x00)) {
+    throw new AppError(
+      "Invalid CSV file: binary null bytes detected. Please upload a valid UTF-8 CSV file.",
+      400,
+      "MALFORMED_CSV_ENCODING"
+    );
+  }
+
+  let decoded: string;
+  try {
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    decoded = decoder.decode(buffer);
+  } catch {
+    throw new AppError(
+      "Invalid file encoding: CSV files must be UTF-8 encoded.",
+      400,
+      "INVALID_UTF8_ENCODING"
+    );
+  }
+
+  // Strip UTF-8 BOM (\uFEFF) commonly added by Excel CSV UTF-8 exports
+  if (decoded.charCodeAt(0) === 0xfeff) {
+    decoded = decoded.slice(1);
+  }
+
+  return decoded;
+}
+
+/**
  * Formula injection escaping utility applied strictly at output boundaries (e.g., CSV export reports).
  * Never mutates or alters raw database records.
  */

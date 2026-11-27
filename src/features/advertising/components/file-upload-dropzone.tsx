@@ -3,48 +3,44 @@
 import * as React from "react";
 import { UploadCloud, FileSpreadsheet, X, AlertCircle, Loader2 } from "lucide-react";
 import { FILE_UPLOAD_CONFIG } from "../constants";
+import type { InspectResult } from "../services/file-parser.service";
+import {
+  inspectSpreadsheetFile,
+  uploadAndStageSpreadsheetFile,
+  type UploadSuccessData,
+} from "../utils/upload-spreadsheet";
 
-export interface UploadSuccessData {
-  batchId: string;
-  fileName: string;
-  fileSize: number;
-  totalRows: number;
-  sheets: Array<{
-    name: string;
-    rowCount: number;
-    headers: string[];
-  }>;
-  status: string;
-}
+export type { UploadSuccessData };
 
 interface FileUploadDropzoneProps {
   onUploadSuccess: (data: UploadSuccessData) => void;
+  onRequiresSheetSelection?: (payload: { file: File; inspectResult: InspectResult }) => void;
   disabled?: boolean;
 }
 
-export function FileUploadDropzone({ onUploadSuccess, disabled = false }: FileUploadDropzoneProps) {
+export function FileUploadDropzone({
+  onUploadSuccess,
+  onRequiresSheetSelection,
+  disabled = false,
+}: FileUploadDropzoneProps) {
   const [isDragging, setIsDragging] = React.useState(false);
   const [file, setFile] = React.useState<File | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
-  // Upload & Progress State
   const [isUploading, setIsUploading] = React.useState(false);
   const [uploadPercent, setUploadPercent] = React.useState(0);
   const [serverStage, setServerStage] = React.useState<string | null>(null);
-  const [chunkProgress, setChunkProgress] = React.useState<{ current: number; total: number; stagedRows: number } | null>(null);
+  const [chunkProgress, setChunkProgress] = React.useState<{
+    current: number;
+    total: number;
+    stagedRows: number;
+  } | null>(null);
 
   const fileInputRef = React.useRef<HTMLInputElement>(null);
-  const isPollingRef = React.useRef(false);
-  const pollIntervalRef = React.useRef<NodeJS.Timeout | null>(null);
   const abortControllerRef = React.useRef<AbortController | null>(null);
 
-  // Cleanup polling on unmount
   React.useEffect(() => {
     return () => {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
-      }
       if (abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
@@ -114,152 +110,50 @@ export function FileUploadDropzone({ onUploadSuccess, disabled = false }: FileUp
     }
   };
 
-  const startProgressPolling = (batchId: string) => {
-    if (pollIntervalRef.current) {
-      clearInterval(pollIntervalRef.current);
-    }
-
-    pollIntervalRef.current = setInterval(async () => {
-      // Guard against overlapping requests
-      if (isPollingRef.current) return;
-      isPollingRef.current = true;
-
-      try {
-        const res = await fetch(`/api/advertising/import/batches/${batchId}/progress`, {
-          cache: "no-store",
-        });
-        if (!res.ok) return;
-
-        const json = await res.json();
-        if (json.success && json.data) {
-          const { status, stage, currentChunk, totalChunks, stagedRows, errorMessage } = json.data;
-
-          if (stage) setServerStage(stage);
-          if (totalChunks > 0) {
-            setChunkProgress({ current: currentChunk, total: totalChunks, stagedRows });
-          }
-
-          // Terminal states: stop polling immediately
-          if (status === "staged" || status === "failed" || status === "cancelled") {
-            if (pollIntervalRef.current) {
-              clearInterval(pollIntervalRef.current);
-              pollIntervalRef.current = null;
-            }
-            if (status === "failed") {
-              setError(errorMessage || "Server-side staging failed.");
-              setIsUploading(false);
-            }
-          }
-        }
-      } catch (err) {
-        console.error("Progress polling error:", err);
-      } finally {
-        isPollingRef.current = false;
-      }
-    }, FILE_UPLOAD_CONFIG.POLLING_INTERVAL_MS);
-  };
-
   const handleUpload = async () => {
     if (!file || isUploading) return;
 
     setError(null);
     setIsUploading(true);
     setUploadPercent(0);
-    setServerStage("Initializing upload session...");
+    setServerStage("Inspecting spreadsheet structure...");
     setChunkProgress(null);
 
     abortControllerRef.current = new AbortController();
 
     try {
-      // Step 1: Initialize batch session with preliminary file metadata
-      const initRes = await fetch("/api/advertising/import/batches/init", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          fileName: file.name,
-          fileSize: file.size,
-        }),
-        signal: abortControllerRef.current.signal,
-      });
+      // Step 1: Inspect workbook/CSV metadata without staging any rows
+      const inspectResult = await inspectSpreadsheetFile(file, abortControllerRef.current.signal);
 
-      if (!initRes.ok) {
-        const errorJson = await initRes.json();
-        throw new Error(errorJson.message || "Failed to initialize import session.");
+      // Step 2: If multi-sheet XLSX, hand off to Step 2 worksheet selector
+      if (inspectResult.sheets.length > 1 && onRequiresSheetSelection) {
+        setIsUploading(false);
+        setServerStage(null);
+        onRequiresSheetSelection({ file, inspectResult });
+        return;
       }
 
-      const initData = await initRes.json();
-      const batchId = initData.data.batchId;
+      // Step 3: For CSV or single-sheet XLSX, auto-select and stage immediately
+      const singleSheet = inspectResult.sheets[0];
+      const stagedData = await uploadAndStageSpreadsheetFile(
+        file,
+        {
+          selectedSheet: singleSheet?.name,
+          headerRowNumber: singleSheet?.detectedHeaderRow,
+        },
+        {
+          signal: abortControllerRef.current.signal,
+          onStageChange: setServerStage,
+          onUploadPercent: setUploadPercent,
+          onChunkProgress: setChunkProgress,
+        }
+      );
 
-      // Start live server staging progress polling (1 second interval)
-      startProgressPolling(batchId);
-
-      // Step 2: Upload file payload with real browser-to-server progress tracking
-      const formData = new FormData();
-      formData.append("batchId", batchId);
-      formData.append("file", file);
-
-      await new Promise<void>((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", "/api/advertising/import/upload");
-
-        xhr.upload.onprogress = (event) => {
-          if (event.lengthComputable) {
-            const percent = Math.round((event.loaded / event.total) * 100);
-            setUploadPercent(percent);
-            if (percent === 100) {
-              setServerStage("File received. Validating archive & parsing records...");
-            }
-          }
-        };
-
-        xhr.onload = () => {
-          if (pollIntervalRef.current) {
-            clearInterval(pollIntervalRef.current);
-            pollIntervalRef.current = null;
-          }
-
-          if (xhr.status >= 200 && xhr.status < 300) {
-            try {
-              const response = JSON.parse(xhr.responseText);
-              if (response.success && response.data) {
-                setServerStage("Upload completed!");
-                setUploadPercent(100);
-                setTimeout(() => {
-                  setIsUploading(false);
-                  onUploadSuccess(response.data);
-                }, 500);
-                resolve();
-              } else {
-                reject(new Error(response.message || "Upload failed."));
-              }
-            } catch {
-              reject(new Error("Invalid server response."));
-            }
-          } else {
-            try {
-              const errResponse = JSON.parse(xhr.responseText);
-              reject(new Error(errResponse.message || `Upload failed with HTTP ${xhr.status}`));
-            } catch {
-              reject(new Error(`Upload failed with HTTP ${xhr.status}`));
-            }
-          }
-        };
-
-        xhr.onerror = () => {
-          if (pollIntervalRef.current) {
-            clearInterval(pollIntervalRef.current);
-            pollIntervalRef.current = null;
-          }
-          reject(new Error("Network connection error during upload."));
-        };
-
-        xhr.send(formData);
-      });
+      setTimeout(() => {
+        setIsUploading(false);
+        onUploadSuccess(stagedData);
+      }, 300);
     } catch (err: unknown) {
-      if (pollIntervalRef.current) {
-        clearInterval(pollIntervalRef.current);
-        pollIntervalRef.current = null;
-      }
       setIsUploading(false);
       setError(err instanceof Error ? err.message : "An unexpected upload error occurred.");
     }
@@ -277,7 +171,6 @@ export function FileUploadDropzone({ onUploadSuccess, disabled = false }: FileUp
 
   return (
     <div className="space-y-4 w-full">
-      {/* Dropzone Area */}
       {!file ? (
         <div
           onDragOver={handleDragOver}
@@ -318,7 +211,6 @@ export function FileUploadDropzone({ onUploadSuccess, disabled = false }: FileUp
           </div>
         </div>
       ) : (
-        /* Selected File Card */
         <div className="border border-border rounded-xl p-5 bg-card space-y-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center space-y-0 gap-3.5 min-w-0">
@@ -351,7 +243,6 @@ export function FileUploadDropzone({ onUploadSuccess, disabled = false }: FileUp
             )}
           </div>
 
-          {/* Upload & Progress Tracker */}
           {isUploading && (
             <div className="space-y-3 pt-2 border-t border-border/60">
               <div className="flex items-center justify-between text-xs">
@@ -362,7 +253,6 @@ export function FileUploadDropzone({ onUploadSuccess, disabled = false }: FileUp
                 <span className="text-muted-foreground font-mono">{uploadPercent}%</span>
               </div>
 
-              {/* Progress Bar */}
               <div className="w-full bg-muted rounded-full h-2 overflow-hidden">
                 <div
                   className="bg-primary h-full transition-all duration-300 rounded-full"
@@ -381,7 +271,6 @@ export function FileUploadDropzone({ onUploadSuccess, disabled = false }: FileUp
             </div>
           )}
 
-          {/* Action Button */}
           {!isUploading && (
             <div className="flex items-center justify-end gap-3 pt-2">
               <button
@@ -397,14 +286,13 @@ export function FileUploadDropzone({ onUploadSuccess, disabled = false }: FileUp
                 className="px-4 py-1.5 text-xs font-medium bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-1.5"
               >
                 <UploadCloud className="h-4 w-4" />
-                <span>Upload & Stage Rows</span>
+                <span>Inspect & Upload</span>
               </button>
             </div>
           )}
         </div>
       )}
 
-      {/* Error Callout */}
       {error && (
         <div className="p-3.5 rounded-lg border border-destructive/20 bg-destructive/10 text-destructive flex items-start gap-2.5 text-xs">
           <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />

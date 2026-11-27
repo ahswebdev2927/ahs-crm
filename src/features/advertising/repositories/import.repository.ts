@@ -175,15 +175,24 @@ export async function markBatchFailed(batchId: string, error: { message: string;
 /**
  * Stages complete raw rows into ad_import_rows in at most 5 chunks with idempotency verification.
  */
-export async function stageUnifiedRowsInChunks(batchId: string, flattenedRows: FlatStagingRow[]) {
+export async function stageUnifiedRowsInChunks(
+  batchId: string,
+  flattenedRows: FlatStagingRow[],
+  selectionMetadata?: { selectedSheet?: string; headerRowNumber?: number }
+) {
   const totalRows = flattenedRows.length;
   const chunkSize = FILE_UPLOAD_CONFIG.MAX_ROWS_PER_CHUNK;
   const totalChunks = Math.min(FILE_UPLOAD_CONFIG.MAX_STAGING_CHUNKS, Math.ceil(totalRows / chunkSize));
 
-  // Update total rows on batch
+  // Update total rows and selection metadata on batch
   await db
     .update(adImportBatches)
-    .set({ totalRows, updatedAt: new Date() })
+    .set({
+      totalRows,
+      ...(selectionMetadata?.selectedSheet !== undefined ? { selectedSheet: selectionMetadata.selectedSheet } : {}),
+      ...(selectionMetadata?.headerRowNumber !== undefined ? { headerRowNumber: selectionMetadata.headerRowNumber } : {}),
+      updatedAt: new Date(),
+    })
     .where(eq(adImportBatches.id, batchId));
 
   let stagedRows = 0;
@@ -375,6 +384,8 @@ export async function getImportBatchById(batchId: string) {
       id: adImportBatches.id,
       fileName: adImportBatches.fileName,
       fileSize: adImportBatches.fileSize,
+      selectedSheet: adImportBatches.selectedSheet,
+      headerRowNumber: adImportBatches.headerRowNumber,
       totalRows: adImportBatches.totalRows,
       importedCount: adImportBatches.importedCount,
       duplicateCount: adImportBatches.duplicateCount,
