@@ -338,6 +338,7 @@ export const adImportBatches = sqliteTable(
     selectedSheet: text("selected_sheet"),
     headerRowNumber: integer("header_row_number"),
     columnMapping: text("column_mapping"), // JSON: ColumnMappingConfig
+    importRules: text("import_rules"), // JSON: ImportRulesConfig
     validationSummary: text("validation_summary"), // JSON: ValidationSummary
     validatedAt: integer("validated_at", { mode: "timestamp_ms" }),
     totalRows: integer("total_rows").notNull().default(0),
@@ -385,6 +386,7 @@ export const adImportRows = sqliteTable(
       .notNull()
       .default("staged"),
     validationStatus: text("validation_status", { enum: ["valid", "warning", "duplicate", "invalid"] }),
+    disposition: text("disposition", { enum: ["import", "skip", "flag", "reject"] }),
     validationErrors: text("validation_errors"), // JSON: RowValidationIssue[]
     validatedAt: integer("validated_at", { mode: "timestamp_ms" }),
     errorMessage: text("error_message"),
@@ -396,6 +398,7 @@ export const adImportRows = sqliteTable(
   (t) => [
     index("ad_import_rows_batch_id_idx").on(t.batchId),
     index("ad_import_rows_batch_val_status_idx").on(t.batchId, t.validationStatus),
+    index("ad_import_rows_batch_disposition_idx").on(t.batchId, t.disposition),
     index("ad_import_rows_crm_lead_id_idx").on(t.crmLeadId),
     uniqueIndex("ad_import_rows_batch_sheet_row_uidx").on(t.batchId, t.sheetName, t.rowNumber),
   ]

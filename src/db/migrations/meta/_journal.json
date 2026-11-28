@@ -155,6 +155,13 @@
       "when": 1795844283375,
       "tag": "0021_thankful_cerebro",
       "breakpoints": true
+    },
+    {
+      "idx": 22,
+      "version": "6",
+      "when": 1795852829626,
+      "tag": "0022_nosy_echo",
+      "breakpoints": true
     }
   ]
 }

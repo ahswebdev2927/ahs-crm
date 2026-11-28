@@ -20,10 +20,41 @@ export type PreviewFilterStatus = (typeof PREVIEW_FILTER_STATUSES)[number];
 
 export const previewFilterStatusEnum = z.enum(PREVIEW_FILTER_STATUSES);
 
+export const ROW_DISPOSITIONS = ["import", "skip", "flag", "reject"] as const;
+
+export type RowDisposition = (typeof ROW_DISPOSITIONS)[number];
+
+export const rowDispositionEnum = z.enum(ROW_DISPOSITIONS);
+
+export const PREVIEW_FILTER_DISPOSITIONS = ["all", ...ROW_DISPOSITIONS] as const;
+
+export type PreviewFilterDisposition = (typeof PREVIEW_FILTER_DISPOSITIONS)[number];
+
+export const previewFilterDispositionEnum = z.enum(PREVIEW_FILTER_DISPOSITIONS);
+
+export const POSSIBLE_DUPLICATE_ACTIONS = [
+  "flag_and_log_activity",
+  "skip",
+] as const;
+
+export type PossibleDuplicateAction = (typeof POSSIBLE_DUPLICATE_ACTIONS)[number];
+
+export const importRulesSchema = z.object({
+  repeatedExternalIdAction: z.literal("skip").default("skip"),
+  inFileDuplicateAction: z.literal("skip").default("skip"),
+  possibleDuplicateAction: z
+    .enum(POSSIBLE_DUPLICATE_ACTIONS)
+    .default("flag_and_log_activity"),
+  overwriteExistingLeads: z.literal(false).default(false),
+});
+
+export type ImportRulesConfig = z.infer<typeof importRulesSchema>;
+
 export const importPreviewQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(25),
   status: previewFilterStatusEnum.default("all"),
+  disposition: previewFilterDispositionEnum.default("all"),
   search: z.string().trim().max(150).optional().default(""),
 });
 
@@ -52,6 +83,13 @@ export interface RowValidationIssue {
   };
 }
 
+export interface DispositionSummary {
+  willImport: number;
+  willSkip: number;
+  willFlag: number;
+  willReject: number;
+}
+
 export interface ValidationSummary {
   validCount: number;
   warningCount: number;
@@ -60,4 +98,5 @@ export interface ValidationSummary {
   importableCount: number;
   totalRows: number;
   validatedAt: string;
+  dispositionSummary: DispositionSummary;
 }

@@ -15,6 +15,7 @@ import {
   runAndPersistBatchValidation,
   getBatchPreviewPage,
   getBatchRowInspection,
+  updateBatchImportRules,
 } from "./import.repository";
 import { IMPORT_BATCH_STATUS } from "../constants";
 
@@ -332,24 +333,55 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
       page: 1,
       limit: 25,
       status: "invalid",
+      disposition: "all",
       search: "",
     });
     assert.equal(invalidPage.rows.length, 1);
     assert.equal(invalidPage.rows[0].mapped.name, "Bad Email User");
+    assert.equal(invalidPage.rows[0].disposition, "reject");
 
     // Search filter across name/phone/email
     const searchPage = await getBatchPreviewPage(batch.id, userId, false, true, {
       page: 1,
       limit: 25,
       status: "all",
+      disposition: "all",
       search: "warn@example.com",
     });
     assert.equal(searchPage.rows.length, 1);
     assert.equal(searchPage.rows[0].validationStatus, "warning");
+    assert.equal(searchPage.rows[0].disposition, "import");
+
+    // Disposition filter
+    const skipPage = await getBatchPreviewPage(batch.id, userId, false, true, {
+      page: 1,
+      limit: 25,
+      status: "all",
+      disposition: "skip",
+      search: "",
+    });
+    assert.equal(skipPage.rows.length, 1);
+    assert.equal(skipPage.rows[0].disposition, "skip");
+
+    // Update import rules (e.g. switch possibleDuplicateAction -> skip)
+    const rulesUpdated = await updateBatchImportRules(batch.id, userId, false, {
+      repeatedExternalIdAction: "skip",
+      inFileDuplicateAction: "skip",
+      possibleDuplicateAction: "skip",
+      overwriteExistingLeads: false,
+    });
+    assert.equal(rulesUpdated.importRules.possibleDuplicateAction, "skip");
+    assert.deepEqual(rulesUpdated.validationSummary.dispositionSummary, {
+      willImport: 2,
+      willFlag: 0,
+      willSkip: 1,
+      willReject: 1,
+    });
 
     // Row inspection
     const inspected = await getBatchRowInspection(batch.id, searchPage.rows[0].id, userId, false, true);
     assert.equal(inspected.rowNumber, 5);
+    assert.equal(inspected.disposition, "import");
     assert.equal(inspected.rawData.Priority, "Urgent");
     assert.ok(inspected.issues.some((i) => i.code === "UNSUPPORTED_PRIORITY"));
 

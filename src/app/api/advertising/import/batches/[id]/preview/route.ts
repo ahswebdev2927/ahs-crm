@@ -24,6 +24,7 @@ export const GET = withErrorHandling(async (request: NextRequest, context) => {
     page: searchParams.get("page") ?? undefined,
     limit: searchParams.get("limit") ?? undefined,
     status: searchParams.get("status") ?? undefined,
+    disposition: searchParams.get("disposition") ?? undefined,
     search: searchParams.get("search") ?? undefined,
   });
 

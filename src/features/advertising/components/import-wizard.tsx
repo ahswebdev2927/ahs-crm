@@ -18,7 +18,7 @@ import { ValidationPreviewStep } from "./validation-preview-step";
 import { getActiveImportSessionAction, cancelImportBatchAction } from "../actions/import.actions";
 import type { InspectResult } from "../services/file-parser.service";
 import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
-import type { ValidationSummary } from "../schemas/import-preview.schema";
+import type { ImportRulesConfig, ValidationSummary } from "../schemas/import-preview.schema";
 import { uploadAndStageSpreadsheetFile } from "../utils/upload-spreadsheet";
 
 interface StagedSessionState {
@@ -49,6 +49,7 @@ interface RecoveredBatchData {
   selectedSheet?: string | null;
   headerRowNumber?: number | null;
   columnMapping?: string | null;
+  importRules?: string | null;
   validatedAt?: string | Date | null;
   totalRows: number;
   status: string;
@@ -57,6 +58,7 @@ interface RecoveredBatchData {
 export function ImportWizard() {
   const [stagedSession, setStagedSession] = React.useState<StagedSessionState | null>(null);
   const [confirmedMapping, setConfirmedMapping] = React.useState<ColumnMappingConfig | null>(null);
+  const [confirmedImportRules, setConfirmedImportRules] = React.useState<ImportRulesConfig | null>(null);
   const [previewSummary, setPreviewSummary] = React.useState<ValidationSummary | null>(null);
   const [pendingInspection, setPendingInspection] = React.useState<PendingInspectionState | null>(null);
   const [recoveryPrompt, setRecoveryPrompt] = React.useState<{
@@ -120,6 +122,7 @@ export function ImportWizard() {
       ],
     });
     setConfirmedMapping(parsedMapping);
+    setConfirmedImportRules(null);
     setPreviewSummary(null);
     setRecoveryPrompt(null);
   };
@@ -547,15 +550,19 @@ export function ImportWizard() {
           batchId={stagedSession.batchId}
           onEditMapping={() => {
             setPreviewSummary(null);
+            setConfirmedImportRules(null);
             setConfirmedMapping(null);
           }}
           onCancelBatch={handleCancelActiveSession}
           isCancelling={isCancelling}
-          onProceedToImport={(summary) => setPreviewSummary(summary)}
+          onProceedToImport={({ summary, importRules }) => {
+            setPreviewSummary(summary);
+            setConfirmedImportRules(importRules);
+          }}
         />
       )}
 
-      {/* Step 5 Handoff: Ready for Phase 1.5/1.6 Import Confirmation */}
+      {/* Step 5 Handoff: Ready for Phase 1.6 Import Confirmation */}
       {stagedSession && confirmedMapping && previewSummary && (
         <div className="border border-border rounded-xl bg-card p-6 space-y-5">
           <div className="flex items-start justify-between gap-4">
@@ -564,13 +571,24 @@ export function ImportWizard() {
                 <CheckCircle2 className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-foreground">Validation Complete — Ready for Import</h3>
+                <h3 className="text-sm font-semibold text-foreground">Validation & Rules Complete — Ready for Import</h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   Batch <span className="font-mono text-foreground font-medium">{stagedSession.batchId.slice(0, 8)}</span>{" "}
-                  • {previewSummary.importableCount} importable rows ({previewSummary.validCount} valid,{" "}
-                  {previewSummary.warningCount} warnings), {previewSummary.duplicateCount} duplicates,{" "}
-                  {previewSummary.invalidCount} invalid.
+                  • {previewSummary.dispositionSummary?.willImport ?? previewSummary.importableCount} to import,{" "}
+                  {previewSummary.dispositionSummary?.willFlag ?? 0} flagged (possible duplicates),{" "}
+                  {previewSummary.dispositionSummary?.willSkip ?? 0} skipped,{" "}
+                  {previewSummary.dispositionSummary?.willReject ?? previewSummary.invalidCount} rejected.
                 </p>
+                {confirmedImportRules && (
+                  <p className="text-[11px] text-muted-foreground mt-1">
+                    Possible CRM duplicate rule:{" "}
+                    <span className="font-medium text-foreground">
+                      {confirmedImportRules.possibleDuplicateAction === "flag_and_log_activity"
+                        ? "Flag as possible duplicate & log repeat inquiry"
+                        : "Skip completely"}
+                    </span>
+                  </p>
+                )}
               </div>
             </div>
             <button
@@ -592,7 +610,7 @@ export function ImportWizard() {
               Cancel Import
             </button>
             <span className="text-xs text-muted-foreground">
-              Ready for Phase 1.5 Duplicate Rules & Phase 1.6 Import Confirmation
+              Ready for Phase 1.6 Import Confirmation
             </span>
           </div>
         </div>

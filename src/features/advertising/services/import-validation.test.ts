@@ -197,5 +197,70 @@ describe("import-validation.service", () => {
     assert.equal(summary.validCount, 1);
     assert.equal(summary.duplicateCount, 2);
     assert.equal(summary.invalidCount, 1);
+    assert.deepEqual(summary.dispositionSummary, {
+      willImport: 1,
+      willFlag: 1,
+      willSkip: 1,
+      willReject: 1,
+    });
+  });
+
+  it("does not let an invalid row poison in-file duplicate detection and surfaces both in-file and CRM matches", () => {
+    const duplicateContext = emptyDuplicateContext();
+    duplicateContext.phoneToLead.set("9876543288", { id: "lead-88", name: "Existing CRM Lead" });
+
+    const { results, summary } = validateImportBatchRows({
+      rows: [
+        {
+          id: "r1",
+          rowNumber: 2,
+          sheetName: "default",
+          rawData: { "Full Name": "", Phone: "9876543210" }, // invalid (missing name)
+        },
+        {
+          id: "r2",
+          rowNumber: 3,
+          sheetName: "default",
+          rawData: { "Full Name": "Valid After Invalid", Phone: "9876543210" }, // should be valid!
+        },
+        {
+          id: "r3",
+          rowNumber: 4,
+          sheetName: "default",
+          rawData: { "Full Name": "First CRM Match", Phone: "9876543288" }, // crm_lead only -> flag
+        },
+        {
+          id: "r4",
+          rowNumber: 5,
+          sheetName: "default",
+          rawData: { "Full Name": "Second CRM Match", Phone: "9876543288" }, // in_file AND crm_lead -> skip
+        },
+      ],
+      mappingConfig: baseMapping,
+      platform: "csv",
+      duplicateContext,
+      campaignLookup: emptyCampaignLookup(),
+    });
+
+    assert.equal(results[0].validationStatus, "invalid");
+    assert.equal(results[0].disposition, "reject");
+
+    assert.equal(results[1].validationStatus, "valid");
+    assert.equal(results[1].disposition, "import");
+
+    assert.equal(results[2].validationStatus, "duplicate");
+    assert.equal(results[2].disposition, "flag");
+
+    assert.equal(results[3].validationStatus, "duplicate");
+    assert.equal(results[3].disposition, "skip");
+    assert.ok(results[3].issues.some((i) => i.code === "IN_FILE_DUPLICATE_PHONE"));
+    assert.ok(results[3].issues.some((i) => i.code === "EXISTING_CRM_DUPLICATE"));
+
+    assert.deepEqual(summary.dispositionSummary, {
+      willImport: 1,
+      willFlag: 1,
+      willSkip: 1,
+      willReject: 1,
+    });
   });
 });

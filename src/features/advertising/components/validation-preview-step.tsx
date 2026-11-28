@@ -17,7 +17,11 @@ import {
   XCircle,
 } from "lucide-react";
 import type {
+  ImportRulesConfig,
+  PossibleDuplicateAction,
+  PreviewFilterDisposition,
   PreviewFilterStatus,
+  RowDisposition,
   RowValidationIssue,
   RowValidationStatus,
   ValidationSummary,
@@ -29,6 +33,7 @@ interface PreviewRowItem {
   rowNumber: number;
   sheetName: string;
   validationStatus: RowValidationStatus | null;
+  disposition: RowDisposition;
   mapped: MappedRowPayload;
   issues: RowValidationIssue[];
 }
@@ -42,6 +47,7 @@ interface PreviewResponseData {
     status: string;
     validatedAt: string | null;
   };
+  importRules: ImportRulesConfig;
   validationSummary: ValidationSummary | null;
   rows: PreviewRowItem[];
   pagination: {
@@ -58,6 +64,7 @@ interface RowInspectionData {
   rowNumber: number;
   sheetName: string;
   validationStatus: RowValidationStatus | null;
+  disposition: RowDisposition;
   validatedAt: string | null;
   rawData: Record<string, string>;
   mapped: MappedRowPayload | null;
@@ -69,7 +76,10 @@ interface ValidationPreviewStepProps {
   onEditMapping: () => void;
   onCancelBatch: () => void;
   isCancelling: boolean;
-  onProceedToImport: (summary: ValidationSummary) => void;
+  onProceedToImport: (payload: {
+    summary: ValidationSummary;
+    importRules: ImportRulesConfig;
+  }) => void;
 }
 
 const STATUS_BADGE_STYLES: Record<
@@ -118,6 +128,39 @@ function StatusBadge({ status }: { status: RowValidationStatus | null }) {
   );
 }
 
+const DISPOSITION_BADGE_STYLES: Record<
+  RowDisposition,
+  { label: string; className: string }
+> = {
+  import: {
+    label: "Will Import",
+    className: "bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 border-emerald-500/20",
+  },
+  flag: {
+    label: "Flagged",
+    className: "bg-amber-500/10 text-amber-700 dark:text-amber-300 border-amber-500/20",
+  },
+  skip: {
+    label: "Will Skip",
+    className: "bg-sky-500/10 text-sky-700 dark:text-sky-300 border-sky-500/20",
+  },
+  reject: {
+    label: "Will Reject",
+    className: "bg-destructive/10 text-destructive border-destructive/20",
+  },
+};
+
+function DispositionBadge({ disposition }: { disposition: RowDisposition }) {
+  const config = DISPOSITION_BADGE_STYLES[disposition];
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-medium border ${config.className}`}
+    >
+      {config.label}
+    </span>
+  );
+}
+
 export function ValidationPreviewStep({
   batchId,
   onEditMapping,
@@ -127,9 +170,12 @@ export function ValidationPreviewStep({
 }: ValidationPreviewStepProps) {
   const [isValidating, setIsValidating] = React.useState(true);
   const [isLoadingPage, setIsLoadingPage] = React.useState(false);
+  const [isUpdatingRules, setIsUpdatingRules] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = React.useState<PreviewFilterStatus>("all");
+  const [dispositionFilter, setDispositionFilter] =
+    React.useState<PreviewFilterDisposition>("all");
   const [searchInput, setSearchInput] = React.useState("");
   const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [page, setPage] = React.useState(1);
@@ -153,6 +199,7 @@ export function ValidationPreviewStep({
     async (
       targetPage: number,
       targetStatus: PreviewFilterStatus,
+      targetDisposition: PreviewFilterDisposition,
       targetSearch: string,
       signal?: AbortSignal
     ) => {
@@ -161,6 +208,7 @@ export function ValidationPreviewStep({
           page: String(targetPage),
           limit: "25",
           status: targetStatus,
+          disposition: targetDisposition,
         });
         if (targetSearch) params.set("search", targetSearch);
 
@@ -204,7 +252,7 @@ export function ValidationPreviewStep({
         if (!active) return;
         setIsValidating(false);
         setIsLoadingPage(true);
-        await loadPreviewPage(1, "all", "", controller.signal);
+        await loadPreviewPage(1, "all", "all", "", controller.signal);
       } catch (err: unknown) {
         if (err instanceof DOMException && err.name === "AbortError") return;
         if (active) {
@@ -238,10 +286,38 @@ export function ValidationPreviewStep({
       setIsValidating(false);
       setIsLoadingPage(true);
       setPage(1);
-      await loadPreviewPage(1, statusFilter, debouncedSearch);
+      await loadPreviewPage(1, statusFilter, dispositionFilter, debouncedSearch);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to validate import batch.");
       setIsValidating(false);
+    }
+  };
+
+  const handleUpdatePossibleDuplicateRule = async (
+    possibleDuplicateAction: PossibleDuplicateAction
+  ) => {
+    if (!previewData) return;
+    setIsUpdatingRules(true);
+    setError(null);
+    try {
+      const res = await fetch(`/api/advertising/import/batches/${batchId}/rules`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          ...previewData.importRules,
+          possibleDuplicateAction,
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.message || "Failed to update import rules.");
+      }
+      setIsLoadingPage(true);
+      await loadPreviewPage(page, statusFilter, dispositionFilter, debouncedSearch);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to update import rules.");
+    } finally {
+      setIsUpdatingRules(false);
     }
   };
 
@@ -257,11 +333,17 @@ export function ValidationPreviewStep({
     Promise.resolve().then(() => {
       if (!controller.signal.aborted) {
         setIsLoadingPage(true);
-        loadPreviewPage(page, statusFilter, debouncedSearch, controller.signal);
+        loadPreviewPage(
+          page,
+          statusFilter,
+          dispositionFilter,
+          debouncedSearch,
+          controller.signal
+        );
       }
     });
     return () => controller.abort();
-  }, [page, statusFilter, debouncedSearch, isValidating, loadPreviewPage]);
+  }, [page, statusFilter, dispositionFilter, debouncedSearch, isValidating, loadPreviewPage]);
 
   const handleOpenInspect = async (rowId: string) => {
     setIsInspecting(true);
@@ -326,8 +408,47 @@ export function ValidationPreviewStep({
   }
 
   const summary = previewData?.validationSummary;
+  const importRules = previewData?.importRules;
+  const dispositionSummary = summary?.dispositionSummary;
   const rows = previewData?.rows ?? [];
   const pagination = previewData?.pagination ?? { page: 1, limit: 25, total: 0, totalPages: 1 };
+
+  const dispositionCards: Array<{
+    key: RowDisposition;
+    label: string;
+    count: number;
+    hint: string;
+    tone: string;
+  }> = [
+    {
+      key: "import",
+      label: "Will Import",
+      count: dispositionSummary?.willImport ?? summary?.importableCount ?? 0,
+      hint: "New CRM leads",
+      tone: "border-emerald-500/25 bg-emerald-500/5 text-emerald-700 dark:text-emerald-300",
+    },
+    {
+      key: "flag",
+      label: "Flagged",
+      count: dispositionSummary?.willFlag ?? 0,
+      hint: "Possible CRM duplicates",
+      tone: "border-amber-500/25 bg-amber-500/5 text-amber-700 dark:text-amber-300",
+    },
+    {
+      key: "skip",
+      label: "Will Skip",
+      count: dispositionSummary?.willSkip ?? 0,
+      hint: "Repeated ID / in-file dup",
+      tone: "border-sky-500/25 bg-sky-500/5 text-sky-700 dark:text-sky-300",
+    },
+    {
+      key: "reject",
+      label: "Will Reject",
+      count: dispositionSummary?.willReject ?? summary?.invalidCount ?? 0,
+      hint: "Validation errors",
+      tone: "border-destructive/25 bg-destructive/5 text-destructive",
+    },
+  ];
 
   const filterTabs: Array<{ key: PreviewFilterStatus; label: string; count: number }> = [
     { key: "all", label: "All Rows", count: summary?.totalRows ?? 0 },
@@ -344,15 +465,16 @@ export function ValidationPreviewStep({
         <div>
           <h3 className="text-sm font-semibold text-foreground">Data Validation & Preview</h3>
           <p className="text-xs text-muted-foreground mt-0.5">
-            {previewData?.batch.fileName} • {summary?.importableCount ?? 0} of {summary?.totalRows ?? 0} rows
-            eligible for import ({summary?.duplicateCount ?? 0} duplicates, {summary?.invalidCount ?? 0} invalid).
+            {previewData?.batch.fileName} • {dispositionSummary?.willImport ?? summary?.importableCount ?? 0} to import,{" "}
+            {dispositionSummary?.willFlag ?? 0} flagged, {dispositionSummary?.willSkip ?? 0} skipped,{" "}
+            {dispositionSummary?.willReject ?? summary?.invalidCount ?? 0} rejected.
           </p>
         </div>
         <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={handleManualRevalidate}
-            disabled={isValidating || isLoadingPage}
+            disabled={isValidating || isLoadingPage || isUpdatingRules}
             className="px-3 py-1.5 text-xs font-medium border border-border rounded-lg hover:bg-muted text-muted-foreground hover:text-foreground transition-colors flex items-center gap-1.5"
           >
             <RefreshCw className="h-3.5 w-3.5" />
@@ -368,6 +490,80 @@ export function ValidationPreviewStep({
           </button>
         </div>
       </div>
+
+      {/* 4-Way Disposition Summary */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        {dispositionCards.map((card) => {
+          const isSelected = dispositionFilter === card.key;
+          return (
+            <button
+              key={card.key}
+              type="button"
+              onClick={() => {
+                setDispositionFilter((prev) => (prev === card.key ? "all" : card.key));
+                setPage(1);
+              }}
+              className={`text-left rounded-lg border p-3 transition-all ${card.tone} ${
+                isSelected ? "ring-2 ring-primary ring-offset-1" : "hover:opacity-90"
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium">{card.label}</span>
+                <span className="text-base font-bold font-mono">{card.count}</span>
+              </div>
+              <p className="text-[11px] opacity-80 mt-0.5">{card.hint}</p>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* Import Rules Policy Bar */}
+      {importRules && (
+        <div className="rounded-lg border border-border bg-muted/20 p-3.5 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <p className="text-xs font-semibold text-foreground">Duplicate & Import Rules</p>
+              <p className="text-[11px] text-muted-foreground">
+                Existing CRM leads are never overwritten during spreadsheet imports.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+              <span className="px-2 py-0.5 rounded border border-border bg-background text-muted-foreground">
+                Repeated External ID: <strong className="text-foreground">Skip</strong>
+              </span>
+              <span className="px-2 py-0.5 rounded border border-border bg-background text-muted-foreground">
+                In-File Duplicates: <strong className="text-foreground">Skip</strong>
+              </span>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-border/60">
+            <label
+              htmlFor="possible-duplicate-action"
+              className="text-xs text-foreground font-medium"
+            >
+              When phone or email matches an existing CRM lead:
+            </label>
+            <div className="flex items-center gap-2">
+              {isUpdatingRules && <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />}
+              <select
+                id="possible-duplicate-action"
+                value={importRules.possibleDuplicateAction}
+                disabled={isUpdatingRules || isValidating}
+                onChange={(e) =>
+                  handleUpdatePossibleDuplicateRule(e.target.value as PossibleDuplicateAction)
+                }
+                className="text-xs border border-border rounded-lg bg-background px-2.5 py-1.5 text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+              >
+                <option value="flag_and_log_activity">
+                  Flag as possible duplicate & log repeat inquiry
+                </option>
+                <option value="skip">Skip completely (do not log)</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Summary & Filter Tabs */}
       <div className="flex flex-wrap items-center gap-2" role="tablist" aria-label="Validation status filter">
@@ -448,6 +644,7 @@ export function ValidationPreviewStep({
                   <tr>
                     <th className="px-3 py-2.5 w-16">Row</th>
                     <th className="px-3 py-2.5 w-28">Status</th>
+                    <th className="px-3 py-2.5 w-28">Disposition</th>
                     <th className="px-3 py-2.5">Name</th>
                     <th className="px-3 py-2.5">Phone</th>
                     <th className="px-3 py-2.5">Email</th>
@@ -465,6 +662,9 @@ export function ValidationPreviewStep({
                         </td>
                         <td className="px-3 py-2.5">
                           <StatusBadge status={row.validationStatus} />
+                        </td>
+                        <td className="px-3 py-2.5">
+                          <DispositionBadge disposition={row.disposition} />
                         </td>
                         <td className="px-3 py-2.5 font-medium text-foreground max-w-[160px] truncate">
                           {row.mapped.name || <span className="text-destructive italic">Missing</span>}
@@ -512,9 +712,10 @@ export function ValidationPreviewStep({
               {rows.map((row) => (
                 <div key={row.id} className="border border-border rounded-lg p-3.5 space-y-2 bg-background">
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-[11px] text-muted-foreground">#{row.rowNumber}</span>
                       <StatusBadge status={row.validationStatus} />
+                      <DispositionBadge disposition={row.disposition} />
                     </div>
                     <button
                       type="button"
@@ -593,8 +794,8 @@ export function ValidationPreviewStep({
           )}
           <button
             type="button"
-            disabled={!summary || summary.importableCount === 0}
-            onClick={() => summary && onProceedToImport(summary)}
+            disabled={!summary || !importRules || summary.importableCount === 0}
+            onClick={() => summary && importRules && onProceedToImport({ summary, importRules })}
             className="px-4 py-2 text-xs font-medium bg-primary text-primary-foreground rounded-lg hover:bg-primary/90 transition-colors shadow-sm flex items-center gap-1.5 disabled:opacity-50"
           >
             <span>Continue to Import ({summary?.importableCount ?? 0} rows)</span>
@@ -618,6 +819,7 @@ export function ValidationPreviewStep({
                   {inspectedRow ? `Row #${inspectedRow.rowNumber} Inspection` : "Row Inspection"}
                 </h4>
                 {inspectedRow && <StatusBadge status={inspectedRow.validationStatus} />}
+                {inspectedRow && <DispositionBadge disposition={inspectedRow.disposition} />}
               </div>
               <button
                 type="button"

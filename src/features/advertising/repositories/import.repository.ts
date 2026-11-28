@@ -15,6 +15,8 @@ import type { FlatStagingRow } from "../services/file-parser.service";
 import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
 import type {
   ImportPreviewQuery,
+  ImportRulesConfig,
+  RowDisposition,
   RowValidationIssue,
   RowValidationStatus,
   ValidationSummary,
@@ -30,6 +32,11 @@ import {
   validateImportBatchRows,
   type CampaignValidationLookup,
 } from "../services/import-validation.service";
+import {
+  computeDispositionSummary,
+  parseImportRules,
+  resolveRowDisposition,
+} from "../services/import-rules.service";
 
 export interface CreateDraftBatchInput {
   id?: string;
@@ -411,6 +418,7 @@ export async function getImportBatchById(batchId: string) {
       selectedSheet: adImportBatches.selectedSheet,
       headerRowNumber: adImportBatches.headerRowNumber,
       columnMapping: adImportBatches.columnMapping,
+      importRules: adImportBatches.importRules,
       validationSummary: adImportBatches.validationSummary,
       validatedAt: adImportBatches.validatedAt,
       totalRows: adImportBatches.totalRows,
@@ -615,6 +623,7 @@ export async function saveBatchColumnMapping(
       .update(adImportRows)
       .set({
         validationStatus: null,
+        disposition: null,
         validationErrors: null,
         validatedAt: null,
       })
@@ -687,6 +696,7 @@ export async function runAndPersistBatchValidation(
 ): Promise<{
   batchId: string;
   validationSummary: ValidationSummary;
+  importRules: ImportRulesConfig;
   cached: boolean;
 }> {
   const batch = await db
@@ -717,14 +727,19 @@ export async function runAndPersistBatchValidation(
     );
   }
 
+  const importRules = parseImportRules(batch.importRules);
+
   if (!force && batch.validatedAt && batch.validationSummary) {
     try {
       const existingSummary = JSON.parse(batch.validationSummary) as ValidationSummary;
-      return {
-        batchId: batch.id,
-        validationSummary: existingSummary,
-        cached: true,
-      };
+      if (existingSummary.dispositionSummary) {
+        return {
+          batchId: batch.id,
+          validationSummary: existingSummary,
+          importRules,
+          cached: true,
+        };
+      }
     } catch {
       // Fall through and recompute if summary JSON was corrupted
     }
@@ -800,6 +815,7 @@ export async function runAndPersistBatchValidation(
     platform,
     duplicateContext,
     campaignLookup,
+    importRules,
   });
 
   const validatedAt = new Date(summary.validatedAt);
@@ -813,6 +829,7 @@ export async function runAndPersistBatchValidation(
           .update(adImportRows)
           .set({
             validationStatus: item.validationStatus,
+            disposition: item.disposition,
             validationErrors: item.issues.length > 0 ? JSON.stringify(item.issues) : null,
             validatedAt,
           })
@@ -824,6 +841,7 @@ export async function runAndPersistBatchValidation(
   await db
     .update(adImportBatches)
     .set({
+      importRules: JSON.stringify(importRules),
       validationSummary: JSON.stringify(summary),
       validatedAt,
       updatedAt: new Date(),
@@ -838,13 +856,124 @@ export async function runAndPersistBatchValidation(
     newData: {
       fileName: batch.fileName,
       ...summary,
+      importRules,
     },
   });
 
   return {
     batchId,
     validationSummary: summary,
+    importRules,
     cached: false,
+  };
+}
+
+/**
+ * Updates batch-level import rules and recalculates row dispositions and dispositionSummary
+ * without re-running raw field/duplicate validation.
+ */
+export async function updateBatchImportRules(
+  batchId: string,
+  userId: string,
+  canManageAll: boolean,
+  rulesInput: ImportRulesConfig
+): Promise<{
+  batchId: string;
+  importRules: ImportRulesConfig;
+  validationSummary: ValidationSummary;
+}> {
+  const batch = await db
+    .select()
+    .from(adImportBatches)
+    .where(eq(adImportBatches.id, batchId))
+    .get();
+
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  assertBatchAccess(batch, userId, canManageAll, "validate");
+
+  if (batch.status !== IMPORT_BATCH_STATUS.STAGED) {
+    throw new AppError(
+      `Import rules can only be updated for staged batches (current status: ${batch.status}).`,
+      409,
+      "INVALID_BATCH_STATUS"
+    );
+  }
+
+  if (!batch.validationSummary) {
+    throw new AppError(
+      "Batch must be validated before configuring import rules.",
+      400,
+      "VALIDATION_REQUIRED"
+    );
+  }
+
+  const existingSummary = JSON.parse(batch.validationSummary) as ValidationSummary;
+
+  const stagedRows = await db
+    .select({
+      id: adImportRows.id,
+      validationStatus: adImportRows.validationStatus,
+      validationErrors: adImportRows.validationErrors,
+    })
+    .from(adImportRows)
+    .where(eq(adImportRows.batchId, batchId));
+
+  const rowUpdates: Array<{ id: string; disposition: RowDisposition }> = stagedRows.map((row) => ({
+    id: row.id,
+    disposition: resolveRowDisposition(
+      row.validationStatus,
+      parseIssuesJson(row.validationErrors),
+      rulesInput
+    ),
+  }));
+
+  const chunkSize = 200;
+  for (let i = 0; i < rowUpdates.length; i += chunkSize) {
+    const chunk = rowUpdates.slice(i, i + chunkSize);
+    await db.transaction(async (tx) => {
+      for (const item of chunk) {
+        await tx
+          .update(adImportRows)
+          .set({ disposition: item.disposition })
+          .where(eq(adImportRows.id, item.id));
+      }
+    });
+  }
+
+  const dispositionSummary = computeDispositionSummary(rowUpdates.map((u) => u.disposition));
+  const updatedSummary: ValidationSummary = {
+    ...existingSummary,
+    dispositionSummary,
+  };
+
+  await db
+    .update(adImportBatches)
+    .set({
+      importRules: JSON.stringify(rulesInput),
+      validationSummary: JSON.stringify(updatedSummary),
+      updatedAt: new Date(),
+    })
+    .where(eq(adImportBatches.id, batchId));
+
+  await recordAuditLog({
+    userId,
+    action: "advertising:import_rules_updated",
+    entityType: "ad_import_batch",
+    entityId: batchId,
+    newData: {
+      fileName: batch.fileName,
+      importRules: rulesInput,
+      dispositionSummary,
+    },
+  });
+
+  return {
+    batchId,
+    importRules: rulesInput,
+    validationSummary: updatedSummary,
   };
 }
 
@@ -887,6 +1016,9 @@ export async function getBatchPreviewPage(
   if (query.status !== "all") {
     conditions.push(eq(adImportRows.validationStatus, query.status));
   }
+  if (query.disposition && query.disposition !== "all") {
+    conditions.push(eq(adImportRows.disposition, query.disposition));
+  }
 
   const searchLower = query.search.trim().toLowerCase();
   const offset = (query.page - 1) * query.limit;
@@ -897,6 +1029,7 @@ export async function getBatchPreviewPage(
     sheetName: string;
     rawData: string;
     validationStatus: RowValidationStatus | null;
+    disposition: RowDisposition | null;
     validationErrors: string | null;
   }> = [];
   let totalMatched = 0;
@@ -910,6 +1043,7 @@ export async function getBatchPreviewPage(
           sheetName: adImportRows.sheetName,
           rawData: adImportRows.rawData,
           validationStatus: adImportRows.validationStatus,
+          disposition: adImportRows.disposition,
           validationErrors: adImportRows.validationErrors,
         })
         .from(adImportRows)
@@ -934,6 +1068,7 @@ export async function getBatchPreviewPage(
         sheetName: adImportRows.sheetName,
         rawData: adImportRows.rawData,
         validationStatus: adImportRows.validationStatus,
+        disposition: adImportRows.disposition,
         validationErrors: adImportRows.validationErrors,
       })
       .from(adImportRows)
@@ -954,16 +1089,22 @@ export async function getBatchPreviewPage(
     matchedRows = matching.slice(offset, offset + query.limit);
   }
 
+  const importRules = parseImportRules(batch.importRules);
+
   const rows = matchedRows.map((row) => {
     const rawObj = parseRawRowObject(row.rawData);
     const mapped = applyColumnMappingToRow(rawObj, mappingConfig);
     const issues = redactDuplicateIssues(parseIssuesJson(row.validationErrors), canViewLeads);
+    const disposition =
+      row.disposition ??
+      resolveRowDisposition(row.validationStatus, issues, importRules);
 
     return {
       id: row.id,
       rowNumber: row.rowNumber,
       sheetName: row.sheetName,
       validationStatus: row.validationStatus,
+      disposition,
       mapped,
       issues,
     };
@@ -978,6 +1119,7 @@ export async function getBatchPreviewPage(
       status: batch.status,
       validatedAt: batch.validatedAt,
     },
+    importRules,
     validationSummary,
     rows,
     pagination: {
@@ -1023,12 +1165,18 @@ export async function getBatchRowInspection(
   const mapped = mappingConfig ? applyColumnMappingToRow(rawData, mappingConfig) : null;
   const issues = redactDuplicateIssues(parseIssuesJson(row.validationErrors), canViewLeads);
 
+  const importRules = parseImportRules(batch.importRules);
+  const disposition =
+    row.disposition ??
+    resolveRowDisposition(row.validationStatus, issues, importRules);
+
   return {
     id: row.id,
     batchId: row.batchId,
     rowNumber: row.rowNumber,
     sheetName: row.sheetName,
     validationStatus: row.validationStatus,
+    disposition,
     validatedAt: row.validatedAt,
     rawData,
     mapped,

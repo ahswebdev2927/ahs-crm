@@ -2,6 +2,8 @@ import { createLeadSchema, leadPriorityEnum } from "@/features/leads/schemas/lea
 import type { AdvertisingPlatform } from "../types";
 import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
 import type {
+  ImportRulesConfig,
+  RowDisposition,
   RowValidationIssue,
   RowValidationStatus,
   ValidationSummary,
@@ -12,6 +14,11 @@ import {
   checkDuplicateInContext,
   type BatchDuplicateContext,
 } from "./lead-deduplication.service";
+import {
+  computeDispositionSummary,
+  DEFAULT_IMPORT_RULES,
+  resolveRowDisposition,
+} from "./import-rules.service";
 
 const emailValidationSchema = createLeadSchema.shape.email;
 
@@ -35,6 +42,7 @@ export interface ValidatedRowResult {
   normalizedPhone: string | null;
   normalizedEmail: string | null;
   validationStatus: RowValidationStatus;
+  disposition: RowDisposition;
   issues: RowValidationIssue[];
 }
 
@@ -63,6 +71,7 @@ export function validateSingleRow(params: {
   seenPhones: Map<string, number>;
   seenEmails: Map<string, number>;
   seenExternalIds: Map<string, number>;
+  importRules?: ImportRulesConfig;
 }): ValidatedRowResult {
   const {
     row,
@@ -72,6 +81,7 @@ export function validateSingleRow(params: {
     seenPhones,
     seenEmails,
     seenExternalIds,
+    importRules = DEFAULT_IMPORT_RULES,
   } = params;
 
   const mapped = applyColumnMappingToRow(row.rawData, mappingConfig);
@@ -174,15 +184,13 @@ export function validateSingleRow(params: {
   }
 
   // 6. Duplicate Detection (In-file + Shared CRM/Incoming Deduplication)
-  // Only record in-file keys if valid enough to compare
+  // Only record in-file keys from non-invalid rows so rejected rows do not poison subsequent valid rows.
+  const hasFieldError = issues.some((i) => i.severity === "error");
   const validPhoneKey = isValidNormalizedPhone(normalizedPhone) ? normalizedPhone : null;
   const extIdKey = mapped.externalLeadId?.trim() || null;
 
-  let isDuplicate = false;
-
   // 6a. Check In-File Duplicates
   if (extIdKey && seenExternalIds.has(extIdKey)) {
-    isDuplicate = true;
     const firstRowNumber = seenExternalIds.get(extIdKey)!;
     issues.push({
       code: "IN_FILE_DUPLICATE_EXTERNAL_ID",
@@ -197,7 +205,6 @@ export function validateSingleRow(params: {
       },
     });
   } else if (validPhoneKey && seenPhones.has(validPhoneKey)) {
-    isDuplicate = true;
     const firstRowNumber = seenPhones.get(validPhoneKey)!;
     issues.push({
       code: "IN_FILE_DUPLICATE_PHONE",
@@ -212,7 +219,6 @@ export function validateSingleRow(params: {
       },
     });
   } else if (normalizedEmail && seenEmails.has(normalizedEmail)) {
-    isDuplicate = true;
     const firstRowNumber = seenEmails.get(normalizedEmail)!;
     issues.push({
       code: "IN_FILE_DUPLICATE_EMAIL",
@@ -228,62 +234,62 @@ export function validateSingleRow(params: {
     });
   }
 
-  // Track first occurrence for subsequent rows
-  if (extIdKey && !seenExternalIds.has(extIdKey)) {
-    seenExternalIds.set(extIdKey, row.rowNumber);
-  }
-  if (validPhoneKey && !seenPhones.has(validPhoneKey)) {
-    seenPhones.set(validPhoneKey, row.rowNumber);
-  }
-  if (normalizedEmail && !seenEmails.has(normalizedEmail)) {
-    seenEmails.set(normalizedEmail, row.rowNumber);
+  // Track first non-invalid occurrence for subsequent rows
+  if (!hasFieldError) {
+    if (extIdKey && !seenExternalIds.has(extIdKey)) {
+      seenExternalIds.set(extIdKey, row.rowNumber);
+    }
+    if (validPhoneKey && !seenPhones.has(validPhoneKey)) {
+      seenPhones.set(validPhoneKey, row.rowNumber);
+    }
+    if (normalizedEmail && !seenEmails.has(normalizedEmail)) {
+      seenEmails.set(normalizedEmail, row.rowNumber);
+    }
   }
 
   // 6b. Check Existing CRM Leads & Incoming Leads (via shared deduplication context)
-  if (!isDuplicate) {
-    const crmDup = checkDuplicateInContext(
-      {
-        phone: validPhoneKey,
-        email: normalizedEmail,
-        externalLeadId: extIdKey,
+  const crmDup = checkDuplicateInContext(
+    {
+      phone: validPhoneKey,
+      email: normalizedEmail,
+      externalLeadId: extIdKey,
+    },
+    duplicateContext
+  );
+
+  if (crmDup.isDuplicate && crmDup.matchedField) {
+    const source = crmDup.type === "external_id" ? "incoming_lead" : "crm_lead";
+    const matchedLabel =
+      crmDup.matchedField === "externalLeadId"
+        ? "External Lead ID"
+        : crmDup.matchedField === "phone"
+        ? "phone number"
+        : "email address";
+
+    issues.push({
+      code:
+        source === "incoming_lead"
+          ? "EXISTING_INCOMING_DUPLICATE"
+          : "EXISTING_CRM_DUPLICATE",
+      field: crmDup.matchedField,
+      severity: "duplicate",
+      message:
+        source === "incoming_lead"
+          ? `Repeated submission: ${matchedLabel} was already ingested.`
+          : `Possible duplicate: ${matchedLabel} matches an existing CRM lead.`,
+      originalValue:
+        crmDup.matchedField === "phone"
+          ? mapped.phone
+          : crmDup.matchedField === "email"
+          ? mapped.email
+          : extIdKey,
+      metadata: {
+        duplicateSource: source,
+        matchedField: crmDup.matchedField,
+        existingLeadId: crmDup.existingLeadId ?? null,
+        existingLeadName: crmDup.existingLeadName ?? null,
       },
-      duplicateContext
-    );
-
-    if (crmDup.isDuplicate && crmDup.matchedField) {
-      const source = crmDup.type === "external_id" ? "incoming_lead" : "crm_lead";
-      const matchedLabel =
-        crmDup.matchedField === "externalLeadId"
-          ? "External Lead ID"
-          : crmDup.matchedField === "phone"
-          ? "phone number"
-          : "email address";
-
-      issues.push({
-        code:
-          source === "incoming_lead"
-            ? "EXISTING_INCOMING_DUPLICATE"
-            : "EXISTING_CRM_DUPLICATE",
-        field: crmDup.matchedField,
-        severity: "duplicate",
-        message:
-          source === "incoming_lead"
-            ? `Repeated submission: ${matchedLabel} was already ingested.`
-            : `Possible duplicate: ${matchedLabel} matches an existing CRM lead.`,
-        originalValue:
-          crmDup.matchedField === "phone"
-            ? mapped.phone
-            : crmDup.matchedField === "email"
-            ? mapped.email
-            : extIdKey,
-        metadata: {
-          duplicateSource: source,
-          matchedField: crmDup.matchedField,
-          existingLeadId: crmDup.existingLeadId ?? null,
-          existingLeadName: crmDup.existingLeadName ?? null,
-        },
-      });
-    }
+    });
   }
 
   // 7. Determine Final Status with Precedence: invalid > duplicate > warning > valid
@@ -299,6 +305,8 @@ export function validateSingleRow(params: {
     ? "warning"
     : "valid";
 
+  const disposition = resolveRowDisposition(validationStatus, issues, importRules);
+
   return {
     id: row.id,
     rowNumber: row.rowNumber,
@@ -307,6 +315,7 @@ export function validateSingleRow(params: {
     normalizedPhone,
     normalizedEmail,
     validationStatus,
+    disposition,
     issues,
   };
 }
@@ -320,7 +329,9 @@ export function validateImportBatchRows(params: {
   platform: AdvertisingPlatform;
   duplicateContext: BatchDuplicateContext;
   campaignLookup: CampaignValidationLookup;
+  importRules?: ImportRulesConfig;
 }): { results: ValidatedRowResult[]; summary: ValidationSummary } {
+  const importRules = params.importRules ?? DEFAULT_IMPORT_RULES;
   const seenPhones = new Map<string, number>();
   const seenEmails = new Map<string, number>();
   const seenExternalIds = new Map<string, number>();
@@ -340,6 +351,7 @@ export function validateImportBatchRows(params: {
       seenPhones,
       seenEmails,
       seenExternalIds,
+      importRules,
     });
 
     if (result.validationStatus === "valid") validCount++;
@@ -350,6 +362,10 @@ export function validateImportBatchRows(params: {
     return result;
   });
 
+  const dispositionSummary = computeDispositionSummary(
+    results.map((r) => r.disposition)
+  );
+
   const summary: ValidationSummary = {
     validCount,
     warningCount,
@@ -358,6 +374,7 @@ export function validateImportBatchRows(params: {
     importableCount: validCount + warningCount,
     totalRows: results.length,
     validatedAt: new Date().toISOString(),
+    dispositionSummary,
   };
 
   return { results, summary };
