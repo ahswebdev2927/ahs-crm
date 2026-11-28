@@ -338,6 +338,8 @@ export const adImportBatches = sqliteTable(
     selectedSheet: text("selected_sheet"),
     headerRowNumber: integer("header_row_number"),
     columnMapping: text("column_mapping"), // JSON: ColumnMappingConfig
+    validationSummary: text("validation_summary"), // JSON: ValidationSummary
+    validatedAt: integer("validated_at", { mode: "timestamp_ms" }),
     totalRows: integer("total_rows").notNull().default(0),
     importedCount: integer("imported_count").notNull().default(0),
     duplicateCount: integer("duplicate_count").notNull().default(0),
@@ -382,6 +384,9 @@ export const adImportRows = sqliteTable(
     status: text("status", { enum: ["staged", "pending", "imported", "duplicate", "failed"] })
       .notNull()
       .default("staged"),
+    validationStatus: text("validation_status", { enum: ["valid", "warning", "duplicate", "invalid"] }),
+    validationErrors: text("validation_errors"), // JSON: RowValidationIssue[]
+    validatedAt: integer("validated_at", { mode: "timestamp_ms" }),
     errorMessage: text("error_message"),
     crmLeadId: text("crm_lead_id").references(() => leads.id, { onDelete: "set null" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -390,6 +395,7 @@ export const adImportRows = sqliteTable(
   },
   (t) => [
     index("ad_import_rows_batch_id_idx").on(t.batchId),
+    index("ad_import_rows_batch_val_status_idx").on(t.batchId, t.validationStatus),
     index("ad_import_rows_crm_lead_id_idx").on(t.crmLeadId),
     uniqueIndex("ad_import_rows_batch_sheet_row_uidx").on(t.batchId, t.sheetName, t.rowNumber),
   ]

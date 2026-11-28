@@ -12,6 +12,9 @@ import {
   markBatchFailed,
   getBatchMappingContext,
   saveBatchColumnMapping,
+  runAndPersistBatchValidation,
+  getBatchPreviewPage,
+  getBatchRowInspection,
 } from "./import.repository";
 import { IMPORT_BATCH_STATUS } from "../constants";
 
@@ -275,5 +278,89 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
       },
       (err: unknown) => (err as { errorCode?: string })?.errorCode === "FORBIDDEN"
     );
+  });
+
+  it("runAndPersistBatchValidation, getBatchPreviewPage, getBatchRowInspection, and mapping-change invalidation work end-to-end", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "validation_preview_test.csv",
+      fileSize: 3200,
+      userId,
+    });
+    await lockBatchForUpload(batch.id, userId, 3200, "validation_preview_test.csv");
+    await stageUnifiedRowsInChunks(batch.id, [
+      {
+        sheetName: "default",
+        rowNumber: 2,
+        rawData: { Name: "Ananya Sharma", Phone: "9876543101", Email: "ananya@example.com", Priority: "high" },
+      },
+      {
+        sheetName: "default",
+        rowNumber: 3,
+        rawData: { Name: "Ananya Duplicate", Phone: "+91 9876543101", Email: "dup@example.com", Priority: "high" },
+      },
+      {
+        sheetName: "default",
+        rowNumber: 4,
+        rawData: { Name: "Bad Email User", Phone: "9876543102", Email: "not-an-email", Priority: "medium" },
+      },
+      {
+        sheetName: "default",
+        rowNumber: 5,
+        rawData: { Name: "Warn Priority User", Phone: "9876543103", Email: "warn@example.com", Priority: "Urgent" },
+      },
+    ]);
+
+    await saveBatchColumnMapping(batch.id, userId, false, {
+      mappings: { Name: "name", Phone: "phone", Email: "email", Priority: "priority" },
+    });
+
+    // First validation run persists snapshot
+    const firstRun = await runAndPersistBatchValidation(batch.id, userId, false, false);
+    assert.equal(firstRun.cached, false);
+    assert.equal(firstRun.validationSummary.validCount, 1);
+    assert.equal(firstRun.validationSummary.duplicateCount, 1);
+    assert.equal(firstRun.validationSummary.invalidCount, 1);
+    assert.equal(firstRun.validationSummary.warningCount, 1);
+    assert.equal(firstRun.validationSummary.importableCount, 2);
+
+    // Second run without force returns cached snapshot
+    const secondRun = await runAndPersistBatchValidation(batch.id, userId, false, false);
+    assert.equal(secondRun.cached, true);
+
+    // Preview pagination & status filter
+    const invalidPage = await getBatchPreviewPage(batch.id, userId, false, true, {
+      page: 1,
+      limit: 25,
+      status: "invalid",
+      search: "",
+    });
+    assert.equal(invalidPage.rows.length, 1);
+    assert.equal(invalidPage.rows[0].mapped.name, "Bad Email User");
+
+    // Search filter across name/phone/email
+    const searchPage = await getBatchPreviewPage(batch.id, userId, false, true, {
+      page: 1,
+      limit: 25,
+      status: "all",
+      search: "warn@example.com",
+    });
+    assert.equal(searchPage.rows.length, 1);
+    assert.equal(searchPage.rows[0].validationStatus, "warning");
+
+    // Row inspection
+    const inspected = await getBatchRowInspection(batch.id, searchPage.rows[0].id, userId, false, true);
+    assert.equal(inspected.rowNumber, 5);
+    assert.equal(inspected.rawData.Priority, "Urgent");
+    assert.ok(inspected.issues.some((i) => i.code === "UNSUPPORTED_PRIORITY"));
+
+    // Updating mapping invalidates previous validation snapshot
+    await saveBatchColumnMapping(batch.id, userId, false, {
+      mappings: { Name: "name", Phone: "phone", Email: "email" },
+    });
+
+    const thirdRun = await runAndPersistBatchValidation(batch.id, userId, false, false);
+    assert.equal(thirdRun.cached, false);
+    assert.equal(thirdRun.validationSummary.warningCount, 0);
+    assert.equal(thirdRun.validationSummary.validCount, 2);
   });
 });

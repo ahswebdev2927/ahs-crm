@@ -14,9 +14,11 @@ import {
 } from "lucide-react";
 import { FileUploadDropzone, type UploadSuccessData } from "./file-upload-dropzone";
 import { ColumnMappingStep } from "./column-mapping-step";
+import { ValidationPreviewStep } from "./validation-preview-step";
 import { getActiveImportSessionAction, cancelImportBatchAction } from "../actions/import.actions";
 import type { InspectResult } from "../services/file-parser.service";
 import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
+import type { ValidationSummary } from "../schemas/import-preview.schema";
 import { uploadAndStageSpreadsheetFile } from "../utils/upload-spreadsheet";
 
 interface StagedSessionState {
@@ -46,6 +48,8 @@ interface RecoveredBatchData {
   fileSize: number;
   selectedSheet?: string | null;
   headerRowNumber?: number | null;
+  columnMapping?: string | null;
+  validatedAt?: string | Date | null;
   totalRows: number;
   status: string;
 }
@@ -53,6 +57,7 @@ interface RecoveredBatchData {
 export function ImportWizard() {
   const [stagedSession, setStagedSession] = React.useState<StagedSessionState | null>(null);
   const [confirmedMapping, setConfirmedMapping] = React.useState<ColumnMappingConfig | null>(null);
+  const [previewSummary, setPreviewSummary] = React.useState<ValidationSummary | null>(null);
   const [pendingInspection, setPendingInspection] = React.useState<PendingInspectionState | null>(null);
   const [recoveryPrompt, setRecoveryPrompt] = React.useState<{
     canResume: boolean;
@@ -91,6 +96,14 @@ export function ImportWizard() {
     if (!recoveryPrompt?.batch) return;
     const b = recoveryPrompt.batch;
     const sheetName = b.selectedSheet || "default";
+    let parsedMapping: ColumnMappingConfig | null = null;
+    if (b.columnMapping) {
+      try {
+        parsedMapping = JSON.parse(b.columnMapping) as ColumnMappingConfig;
+      } catch {
+        parsedMapping = null;
+      }
+    }
     setStagedSession({
       batchId: b.id,
       fileName: b.fileName,
@@ -106,6 +119,8 @@ export function ImportWizard() {
         },
       ],
     });
+    setConfirmedMapping(parsedMapping);
+    setPreviewSummary(null);
     setRecoveryPrompt(null);
   };
 
@@ -189,6 +204,7 @@ export function ImportWizard() {
   const handleUploadSuccess = (data: UploadSuccessData) => {
     setPendingInspection(null);
     setConfirmedMapping(null);
+    setPreviewSummary(null);
     setStagedSession({
       batchId: data.batchId,
       fileName: data.fileName,
@@ -208,6 +224,7 @@ export function ImportWizard() {
       await cancelImportBatchAction(stagedSession.batchId);
       setStagedSession(null);
       setConfirmedMapping(null);
+      setPreviewSummary(null);
     } catch (err: unknown) {
       setActionError(err instanceof Error ? err.message : "Failed to cancel import batch.");
     } finally {
@@ -223,7 +240,15 @@ export function ImportWizard() {
     { number: 5, label: "Import Confirmation" },
   ];
 
-  const currentStep = confirmedMapping ? 4 : stagedSession ? 3 : pendingInspection ? 2 : 1;
+  const currentStep = previewSummary
+    ? 5
+    : confirmedMapping
+    ? 4
+    : stagedSession
+    ? 3
+    : pendingInspection
+    ? 2
+    : 1;
   const activeInspectSheet = pendingInspection?.inspectResult.sheets.find(
     (s) => s.name === pendingInspection.selectedSheet
   );
@@ -509,12 +534,29 @@ export function ImportWizard() {
           batchId={stagedSession.batchId}
           onCancelBatch={handleCancelActiveSession}
           isCancelling={isCancelling}
-          onMappingSaved={(config) => setConfirmedMapping(config)}
+          onMappingSaved={(config) => {
+            setPreviewSummary(null);
+            setConfirmedMapping(config);
+          }}
         />
       )}
 
-      {/* Step 4 Handoff: Ready for Phase 1.4 Validation & Preview */}
-      {stagedSession && confirmedMapping && (
+      {/* Step 4: Data Validation & Preview */}
+      {stagedSession && confirmedMapping && !previewSummary && (
+        <ValidationPreviewStep
+          batchId={stagedSession.batchId}
+          onEditMapping={() => {
+            setPreviewSummary(null);
+            setConfirmedMapping(null);
+          }}
+          onCancelBatch={handleCancelActiveSession}
+          isCancelling={isCancelling}
+          onProceedToImport={(summary) => setPreviewSummary(summary)}
+        />
+      )}
+
+      {/* Step 5 Handoff: Ready for Phase 1.5/1.6 Import Confirmation */}
+      {stagedSession && confirmedMapping && previewSummary && (
         <div className="border border-border rounded-xl bg-card p-6 space-y-5">
           <div className="flex items-start justify-between gap-4">
             <div className="flex items-center gap-3">
@@ -522,31 +564,22 @@ export function ImportWizard() {
                 <CheckCircle2 className="h-5 w-5" />
               </div>
               <div>
-                <h3 className="text-sm font-semibold text-foreground">Column Mapping Saved</h3>
+                <h3 className="text-sm font-semibold text-foreground">Validation Complete — Ready for Import</h3>
                 <p className="text-xs text-muted-foreground mt-0.5">
                   Batch <span className="font-mono text-foreground font-medium">{stagedSession.batchId.slice(0, 8)}</span>{" "}
-                  • {Object.keys(confirmedMapping.mappings).length} columns mapped across {stagedSession.totalRows} staged rows.
+                  • {previewSummary.importableCount} importable rows ({previewSummary.validCount} valid,{" "}
+                  {previewSummary.warningCount} warnings), {previewSummary.duplicateCount} duplicates,{" "}
+                  {previewSummary.invalidCount} invalid.
                 </p>
               </div>
             </div>
             <button
               type="button"
-              onClick={() => setConfirmedMapping(null)}
+              onClick={() => setPreviewSummary(null)}
               className="text-xs font-medium text-primary hover:underline"
             >
-              Edit Mapping
+              Back to Preview
             </button>
-          </div>
-
-          <div className="flex flex-wrap gap-2 pt-2 border-t border-border/60">
-            {Object.entries(confirmedMapping.mappings).map(([source, target]) => (
-              <span
-                key={source}
-                className="px-2.5 py-1 rounded-md border border-border bg-muted/40 text-xs font-mono text-foreground"
-              >
-                {source} → <span className="text-primary font-semibold">{target}</span>
-              </span>
-            ))}
           </div>
 
           <div className="flex items-center justify-between pt-4 border-t border-border/60">
@@ -558,11 +591,9 @@ export function ImportWizard() {
             >
               Cancel Import
             </button>
-            <div className="flex items-center gap-2">
-              <span className="text-xs text-muted-foreground">
-                Ready for Phase 1.4 Validation & Preview
-              </span>
-            </div>
+            <span className="text-xs text-muted-foreground">
+              Ready for Phase 1.5 Duplicate Rules & Phase 1.6 Import Confirmation
+            </span>
           </div>
         </div>
       )}

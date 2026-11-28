@@ -1,13 +1,35 @@
 import { db } from "@/db";
-import { eq, and, desc, lt, asc } from "drizzle-orm";
-import { adImportBatches, adImportRows, users } from "@/db/schema";
+import { eq, and, desc, lt, asc, sql } from "drizzle-orm";
+import {
+  adImportBatches,
+  adImportRows,
+  adCampaigns,
+  adCampaignAssignments,
+  users,
+} from "@/db/schema";
 import { AppError } from "@/lib/errors/AppError";
 import { recordAuditLog } from "@/features/audit/services/audit.service";
 import { FILE_UPLOAD_CONFIG, IMPORT_BATCH_STATUS } from "../constants";
 import { canonicalJsonStringify } from "../services/file-validator.service";
 import type { FlatStagingRow } from "../services/file-parser.service";
 import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
-import { validateMappingAgainstHeaders } from "../services/column-mapping.service";
+import type {
+  ImportPreviewQuery,
+  RowValidationIssue,
+  RowValidationStatus,
+  ValidationSummary,
+} from "../schemas/import-preview.schema";
+import type { AdvertisingPlatform } from "../types";
+import {
+  applyColumnMappingToRow,
+  validateMappingAgainstHeaders,
+} from "../services/column-mapping.service";
+import { buildBatchDuplicateContext } from "../services/lead-deduplication.service";
+import {
+  extractDuplicateCandidates,
+  validateImportBatchRows,
+  type CampaignValidationLookup,
+} from "../services/import-validation.service";
 
 export interface CreateDraftBatchInput {
   id?: string;
@@ -389,6 +411,8 @@ export async function getImportBatchById(batchId: string) {
       selectedSheet: adImportBatches.selectedSheet,
       headerRowNumber: adImportBatches.headerRowNumber,
       columnMapping: adImportBatches.columnMapping,
+      validationSummary: adImportBatches.validationSummary,
+      validatedAt: adImportBatches.validatedAt,
       totalRows: adImportBatches.totalRows,
       importedCount: adImportBatches.importedCount,
       duplicateCount: adImportBatches.duplicateCount,
@@ -573,14 +597,31 @@ export async function saveBatchColumnMapping(
   validateMappingAgainstHeaders(config, batchHeaders);
 
   const serialized = JSON.stringify(config);
-  const [updated] = await db
-    .update(adImportBatches)
-    .set({
-      columnMapping: serialized,
-      updatedAt: new Date(),
-    })
-    .where(eq(adImportBatches.id, batchId))
-    .returning();
+  const now = new Date();
+  const [updated] = await db.transaction(async (tx) => {
+    const updatedBatch = await tx
+      .update(adImportBatches)
+      .set({
+        columnMapping: serialized,
+        validationSummary: null,
+        validatedAt: null,
+        updatedAt: now,
+      })
+      .where(eq(adImportBatches.id, batchId))
+      .returning();
+
+    // Invalidate previous row-level validation snapshot when mapping changes
+    await tx
+      .update(adImportRows)
+      .set({
+        validationStatus: null,
+        validationErrors: null,
+        validatedAt: null,
+      })
+      .where(eq(adImportRows.batchId, batchId));
+
+    return updatedBatch;
+  });
 
   await recordAuditLog({
     userId,
@@ -599,5 +640,398 @@ export async function saveBatchColumnMapping(
     batchId: updated.id,
     columnMapping: config,
     updatedAt: updated.updatedAt,
+  };
+}
+
+function resolveBatchPlatform(fileName: string): AdvertisingPlatform {
+  return fileName.toLowerCase().endsWith(".csv") ? "csv" : "excel";
+}
+
+function redactDuplicateIssues(
+  issues: RowValidationIssue[],
+  canViewLeads: boolean
+): RowValidationIssue[] {
+  if (canViewLeads) return issues;
+  return issues.map((issue) => {
+    if (issue.severity !== "duplicate" || !issue.metadata) return issue;
+    return {
+      ...issue,
+      metadata: {
+        ...issue.metadata,
+        existingLeadId: null,
+        existingLeadName: null,
+      },
+    };
+  });
+}
+
+function parseIssuesJson(raw: string | null): RowValidationIssue[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as RowValidationIssue[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Validates all staged rows of a batch against CRM rules, campaign/assignment references,
+ * and deduplication indexes, persisting the validation snapshot in controlled chunks.
+ */
+export async function runAndPersistBatchValidation(
+  batchId: string,
+  userId: string,
+  canManageAll: boolean,
+  force: boolean = false
+): Promise<{
+  batchId: string;
+  validationSummary: ValidationSummary;
+  cached: boolean;
+}> {
+  const batch = await db
+    .select()
+    .from(adImportBatches)
+    .where(eq(adImportBatches.id, batchId))
+    .get();
+
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  assertBatchAccess(batch, userId, canManageAll, "validate");
+
+  if (batch.status !== IMPORT_BATCH_STATUS.STAGED) {
+    throw new AppError(
+      `Validation is only supported for staged batches (current status: ${batch.status}).`,
+      409,
+      "INVALID_BATCH_STATUS"
+    );
+  }
+
+  if (!batch.columnMapping) {
+    throw new AppError(
+      "Column mapping must be saved before running validation.",
+      400,
+      "MISSING_COLUMN_MAPPING"
+    );
+  }
+
+  if (!force && batch.validatedAt && batch.validationSummary) {
+    try {
+      const existingSummary = JSON.parse(batch.validationSummary) as ValidationSummary;
+      return {
+        batchId: batch.id,
+        validationSummary: existingSummary,
+        cached: true,
+      };
+    } catch {
+      // Fall through and recompute if summary JSON was corrupted
+    }
+  }
+
+  const mappingConfig = JSON.parse(batch.columnMapping) as ColumnMappingConfig;
+  const stagedRecords = await db
+    .select({
+      id: adImportRows.id,
+      rowNumber: adImportRows.rowNumber,
+      sheetName: adImportRows.sheetName,
+      rawData: adImportRows.rawData,
+    })
+    .from(adImportRows)
+    .where(eq(adImportRows.batchId, batchId))
+    .orderBy(asc(adImportRows.rowNumber));
+
+  if (stagedRecords.length === 0) {
+    throw new AppError("No staged rows found for this import batch.", 400, "EMPTY_STAGED_BATCH");
+  }
+
+  const stagedRows = stagedRecords.map((r) => ({
+    id: r.id,
+    rowNumber: r.rowNumber,
+    sheetName: r.sheetName,
+    rawData: parseRawRowObject(r.rawData),
+  }));
+
+  const platform = resolveBatchPlatform(batch.fileName);
+
+  // Bulk-fetch campaigns & active assignment flags once per batch
+  const [campaignsList, activeAssignmentsList] = await Promise.all([
+    db.select({ id: adCampaigns.id, name: adCampaigns.name }).from(adCampaigns),
+    db
+      .select({ campaignId: adCampaignAssignments.campaignId })
+      .from(adCampaignAssignments)
+      .where(eq(adCampaignAssignments.isActive, true)),
+  ]);
+
+  const activeCampaignIds = new Set(
+    activeAssignmentsList.map((a) => a.campaignId).filter((id): id is string => Boolean(id))
+  );
+
+  const campaignByLowerName = new Map<
+    string,
+    { id: string; name: string; hasActiveAssignment: boolean }
+  >();
+  for (const c of campaignsList) {
+    const key = c.name.trim().toLowerCase();
+    if (!campaignByLowerName.has(key)) {
+      campaignByLowerName.set(key, {
+        id: c.id,
+        name: c.name,
+        hasActiveAssignment: activeCampaignIds.has(c.id),
+      });
+    }
+  }
+
+  const campaignLookup: CampaignValidationLookup = {
+    byLowerName: campaignByLowerName,
+  };
+
+  // Bulk-fetch duplicate lookup context once per batch
+  const candidates = extractDuplicateCandidates(stagedRows, mappingConfig);
+  const duplicateContext = await buildBatchDuplicateContext({
+    platform,
+    ...candidates,
+  });
+
+  const { results, summary } = validateImportBatchRows({
+    rows: stagedRows,
+    mappingConfig,
+    platform,
+    duplicateContext,
+    campaignLookup,
+  });
+
+  const validatedAt = new Date(summary.validatedAt);
+  const chunkSize = 200;
+
+  for (let i = 0; i < results.length; i += chunkSize) {
+    const chunk = results.slice(i, i + chunkSize);
+    await db.transaction(async (tx) => {
+      for (const item of chunk) {
+        await tx
+          .update(adImportRows)
+          .set({
+            validationStatus: item.validationStatus,
+            validationErrors: item.issues.length > 0 ? JSON.stringify(item.issues) : null,
+            validatedAt,
+          })
+          .where(eq(adImportRows.id, item.id));
+      }
+    });
+  }
+
+  await db
+    .update(adImportBatches)
+    .set({
+      validationSummary: JSON.stringify(summary),
+      validatedAt,
+      updatedAt: new Date(),
+    })
+    .where(eq(adImportBatches.id, batchId));
+
+  await recordAuditLog({
+    userId,
+    action: "advertising:import_validated",
+    entityType: "ad_import_batch",
+    entityId: batchId,
+    newData: {
+      fileName: batch.fileName,
+      ...summary,
+    },
+  });
+
+  return {
+    batchId,
+    validationSummary: summary,
+    cached: false,
+  };
+}
+
+/**
+ * Fetches server-paginated validation preview rows for a staged import batch.
+ */
+export async function getBatchPreviewPage(
+  batchId: string,
+  userId: string,
+  canManageAll: boolean,
+  canViewLeads: boolean,
+  query: ImportPreviewQuery
+) {
+  const batch = await getImportBatchById(batchId);
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  assertBatchAccess(batch, userId, canManageAll, "view");
+
+  if (!batch.columnMapping) {
+    throw new AppError(
+      "Column mapping has not been configured for this batch.",
+      400,
+      "MISSING_COLUMN_MAPPING"
+    );
+  }
+
+  const mappingConfig = JSON.parse(batch.columnMapping) as ColumnMappingConfig;
+  let validationSummary: ValidationSummary | null = null;
+  if (batch.validationSummary) {
+    try {
+      validationSummary = JSON.parse(batch.validationSummary) as ValidationSummary;
+    } catch {
+      validationSummary = null;
+    }
+  }
+
+  const conditions = [eq(adImportRows.batchId, batchId)];
+  if (query.status !== "all") {
+    conditions.push(eq(adImportRows.validationStatus, query.status));
+  }
+
+  const searchLower = query.search.trim().toLowerCase();
+  const offset = (query.page - 1) * query.limit;
+
+  let matchedRows: Array<{
+    id: string;
+    rowNumber: number;
+    sheetName: string;
+    rawData: string;
+    validationStatus: RowValidationStatus | null;
+    validationErrors: string | null;
+  }> = [];
+  let totalMatched = 0;
+
+  if (!searchLower) {
+    const [pageRows, countResult] = await Promise.all([
+      db
+        .select({
+          id: adImportRows.id,
+          rowNumber: adImportRows.rowNumber,
+          sheetName: adImportRows.sheetName,
+          rawData: adImportRows.rawData,
+          validationStatus: adImportRows.validationStatus,
+          validationErrors: adImportRows.validationErrors,
+        })
+        .from(adImportRows)
+        .where(and(...conditions))
+        .orderBy(asc(adImportRows.rowNumber))
+        .limit(query.limit)
+        .offset(offset),
+      db
+        .select({ count: sql<number>`count(*)` })
+        .from(adImportRows)
+        .where(and(...conditions))
+        .get(),
+    ]);
+    matchedRows = pageRows;
+    totalMatched = Number(countResult?.count ?? 0);
+  } else {
+    // Bounded to MAX_ROW_COUNT (1,100); filter mapped name/phone/email in memory for exactness
+    const allFiltered = await db
+      .select({
+        id: adImportRows.id,
+        rowNumber: adImportRows.rowNumber,
+        sheetName: adImportRows.sheetName,
+        rawData: adImportRows.rawData,
+        validationStatus: adImportRows.validationStatus,
+        validationErrors: adImportRows.validationErrors,
+      })
+      .from(adImportRows)
+      .where(and(...conditions))
+      .orderBy(asc(adImportRows.rowNumber));
+
+    const matching = allFiltered.filter((row) => {
+      const rawObj = parseRawRowObject(row.rawData);
+      const mapped = applyColumnMappingToRow(rawObj, mappingConfig);
+      return (
+        mapped.name.toLowerCase().includes(searchLower) ||
+        (mapped.phone && mapped.phone.toLowerCase().includes(searchLower)) ||
+        (mapped.email && mapped.email.toLowerCase().includes(searchLower))
+      );
+    });
+
+    totalMatched = matching.length;
+    matchedRows = matching.slice(offset, offset + query.limit);
+  }
+
+  const rows = matchedRows.map((row) => {
+    const rawObj = parseRawRowObject(row.rawData);
+    const mapped = applyColumnMappingToRow(rawObj, mappingConfig);
+    const issues = redactDuplicateIssues(parseIssuesJson(row.validationErrors), canViewLeads);
+
+    return {
+      id: row.id,
+      rowNumber: row.rowNumber,
+      sheetName: row.sheetName,
+      validationStatus: row.validationStatus,
+      mapped,
+      issues,
+    };
+  });
+
+  return {
+    batch: {
+      id: batch.id,
+      fileName: batch.fileName,
+      selectedSheet: batch.selectedSheet,
+      totalRows: batch.totalRows,
+      status: batch.status,
+      validatedAt: batch.validatedAt,
+    },
+    validationSummary,
+    rows,
+    pagination: {
+      page: query.page,
+      limit: query.limit,
+      total: totalMatched,
+      totalPages: Math.max(1, Math.ceil(totalMatched / query.limit)),
+    },
+  };
+}
+
+/**
+ * Fetches complete inspection details for a single staged import row.
+ */
+export async function getBatchRowInspection(
+  batchId: string,
+  rowId: string,
+  userId: string,
+  canManageAll: boolean,
+  canViewLeads: boolean
+) {
+  const batch = await getImportBatchById(batchId);
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  assertBatchAccess(batch, userId, canManageAll, "view");
+
+  const row = await db
+    .select()
+    .from(adImportRows)
+    .where(and(eq(adImportRows.batchId, batchId), eq(adImportRows.id, rowId)))
+    .get();
+
+  if (!row) {
+    throw new AppError("Import row not found.", 404, "IMPORT_ROW_NOT_FOUND");
+  }
+
+  const rawData = parseRawRowObject(row.rawData);
+  const mappingConfig = batch.columnMapping
+    ? (JSON.parse(batch.columnMapping) as ColumnMappingConfig)
+    : null;
+  const mapped = mappingConfig ? applyColumnMappingToRow(rawData, mappingConfig) : null;
+  const issues = redactDuplicateIssues(parseIssuesJson(row.validationErrors), canViewLeads);
+
+  return {
+    id: row.id,
+    batchId: row.batchId,
+    rowNumber: row.rowNumber,
+    sheetName: row.sheetName,
+    validationStatus: row.validationStatus,
+    validatedAt: row.validatedAt,
+    rawData,
+    mapped,
+    issues,
   };
 }
