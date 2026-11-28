@@ -73,3 +73,17 @@ export const IMPORT_BATCH_STATUS = {
   FAILED: "failed",
 } as const;
 
+export const IMPORT_ROW_STATUS = {
+  STAGED: "staged",
+  PENDING: "pending",
+  IMPORTED: "imported",
+  DUPLICATE: "duplicate",
+  FAILED: "failed",
+} as const;
+
+export const IMPORT_PROCESSING_CONFIG = {
+  CHUNK_SIZE: 25,
+  STALE_PROCESSING_THRESHOLD_MS: 10 * 60 * 1000, // 10 minutes
+  POLLING_INTERVAL_MS: 1000,
+} as const;
+

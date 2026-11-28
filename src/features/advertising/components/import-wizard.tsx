@@ -15,6 +15,7 @@ import {
 import { FileUploadDropzone, type UploadSuccessData } from "./file-upload-dropzone";
 import { ColumnMappingStep } from "./column-mapping-step";
 import { ValidationPreviewStep } from "./validation-preview-step";
+import { ImportConfirmationStep } from "./import-confirmation-step";
 import { getActiveImportSessionAction, cancelImportBatchAction } from "../actions/import.actions";
 import type { InspectResult } from "../services/file-parser.service";
 import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
@@ -50,6 +51,7 @@ interface RecoveredBatchData {
   headerRowNumber?: number | null;
   columnMapping?: string | null;
   importRules?: string | null;
+  validationSummary?: string | null;
   validatedAt?: string | Date | null;
   totalRows: number;
   status: string;
@@ -60,6 +62,7 @@ export function ImportWizard() {
   const [confirmedMapping, setConfirmedMapping] = React.useState<ColumnMappingConfig | null>(null);
   const [confirmedImportRules, setConfirmedImportRules] = React.useState<ImportRulesConfig | null>(null);
   const [previewSummary, setPreviewSummary] = React.useState<ValidationSummary | null>(null);
+  const [recoveredBatchStatus, setRecoveredBatchStatus] = React.useState<string>("staged");
   const [pendingInspection, setPendingInspection] = React.useState<PendingInspectionState | null>(null);
   const [recoveryPrompt, setRecoveryPrompt] = React.useState<{
     canResume: boolean;
@@ -122,8 +125,49 @@ export function ImportWizard() {
       ],
     });
     setConfirmedMapping(parsedMapping);
-    setConfirmedImportRules(null);
-    setPreviewSummary(null);
+
+    let parsedRules: ImportRulesConfig | null = null;
+    if (b.importRules) {
+      try {
+        parsedRules = JSON.parse(b.importRules) as ImportRulesConfig;
+      } catch {
+        parsedRules = null;
+      }
+    }
+    setConfirmedImportRules(parsedRules);
+
+    if (b.status === "processing") {
+      let parsedSummary: ValidationSummary | null = null;
+      if (b.validationSummary) {
+        try {
+          parsedSummary = JSON.parse(b.validationSummary) as ValidationSummary;
+        } catch {
+          parsedSummary = null;
+        }
+      }
+      setPreviewSummary(
+        parsedSummary ?? {
+          validCount: 0,
+          warningCount: 0,
+          duplicateCount: 0,
+          invalidCount: 0,
+          importableCount: b.totalRows,
+          totalRows: b.totalRows,
+          validatedAt: new Date().toISOString(),
+          dispositionSummary: {
+            willImport: b.totalRows,
+            willSkip: 0,
+            willFlag: 0,
+            willReject: 0,
+          },
+        }
+      );
+      setRecoveredBatchStatus("processing");
+    } else {
+      setPreviewSummary(null);
+      setRecoveredBatchStatus("staged");
+    }
+
     setRecoveryPrompt(null);
   };
 
@@ -562,58 +606,29 @@ export function ImportWizard() {
         />
       )}
 
-      {/* Step 5 Handoff: Ready for Phase 1.6 Import Confirmation */}
+      {/* Step 5: Import Confirmation, Progress & Results */}
       {stagedSession && confirmedMapping && previewSummary && (
-        <div className="border border-border rounded-xl bg-card p-6 space-y-5">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex items-center gap-3">
-              <div className="h-10 w-10 rounded-full bg-emerald-500/10 text-emerald-600 flex items-center justify-center shrink-0">
-                <CheckCircle2 className="h-5 w-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-semibold text-foreground">Validation & Rules Complete — Ready for Import</h3>
-                <p className="text-xs text-muted-foreground mt-0.5">
-                  Batch <span className="font-mono text-foreground font-medium">{stagedSession.batchId.slice(0, 8)}</span>{" "}
-                  • {previewSummary.dispositionSummary?.willImport ?? previewSummary.importableCount} to import,{" "}
-                  {previewSummary.dispositionSummary?.willFlag ?? 0} flagged (possible duplicates),{" "}
-                  {previewSummary.dispositionSummary?.willSkip ?? 0} skipped,{" "}
-                  {previewSummary.dispositionSummary?.willReject ?? previewSummary.invalidCount} rejected.
-                </p>
-                {confirmedImportRules && (
-                  <p className="text-[11px] text-muted-foreground mt-1">
-                    Possible CRM duplicate rule:{" "}
-                    <span className="font-medium text-foreground">
-                      {confirmedImportRules.possibleDuplicateAction === "flag_and_log_activity"
-                        ? "Flag as possible duplicate & log repeat inquiry"
-                        : "Skip completely"}
-                    </span>
-                  </p>
-                )}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setPreviewSummary(null)}
-              className="text-xs font-medium text-primary hover:underline"
-            >
-              Back to Preview
-            </button>
-          </div>
-
-          <div className="flex items-center justify-between pt-4 border-t border-border/60">
-            <button
-              type="button"
-              onClick={handleCancelActiveSession}
-              disabled={isCancelling}
-              className="px-3.5 py-2 text-xs font-medium border border-border rounded-lg hover:bg-muted text-muted-foreground transition-colors"
-            >
-              Cancel Import
-            </button>
-            <span className="text-xs text-muted-foreground">
-              Ready for Phase 1.6 Import Confirmation
-            </span>
-          </div>
-        </div>
+        <ImportConfirmationStep
+          batchId={stagedSession.batchId}
+          fileName={stagedSession.fileName}
+          previewSummary={previewSummary}
+          importRules={confirmedImportRules}
+          initialBatchStatus={recoveredBatchStatus}
+          isCancelling={isCancelling}
+          onBackToPreview={() => {
+            setRecoveredBatchStatus("staged");
+            setPreviewSummary(null);
+          }}
+          onCancelBatch={handleCancelActiveSession}
+          onStartNewImport={() => {
+            setStagedSession(null);
+            setConfirmedMapping(null);
+            setConfirmedImportRules(null);
+            setPreviewSummary(null);
+            setRecoveredBatchStatus("staged");
+            setActionError(null);
+          }}
+        />
       )}
     </div>
   );

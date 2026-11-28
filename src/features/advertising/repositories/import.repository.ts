@@ -1,5 +1,5 @@
 import { db } from "@/db";
-import { eq, and, desc, lt, asc, sql } from "drizzle-orm";
+import { eq, and, desc, lt, asc, sql, inArray, isNull } from "drizzle-orm";
 import {
   adImportBatches,
   adImportRows,
@@ -9,7 +9,11 @@ import {
 } from "@/db/schema";
 import { AppError } from "@/lib/errors/AppError";
 import { recordAuditLog } from "@/features/audit/services/audit.service";
-import { FILE_UPLOAD_CONFIG, IMPORT_BATCH_STATUS } from "../constants";
+import {
+  FILE_UPLOAD_CONFIG,
+  IMPORT_BATCH_STATUS,
+  IMPORT_ROW_STATUS,
+} from "../constants";
 import { canonicalJsonStringify } from "../services/file-validator.service";
 import type { FlatStagingRow } from "../services/file-parser.service";
 import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
@@ -47,10 +51,19 @@ export interface CreateDraftBatchInput {
 
 export interface ProgressMetadata {
   stage: string;
+  mode?: "initial" | "retry";
   currentChunk?: number;
   totalChunks?: number;
   stagedRows?: number;
   totalRows?: number;
+  processedRows?: number;
+  totalProcessableRows?: number;
+  importedCount?: number;
+  duplicateCount?: number;
+  failedCount?: number;
+  retryableFailedCount?: number;
+  startedAt?: number;
+  completedAt?: number;
   errorMessage?: string;
   errorCode?: string;
   failedAt?: number;
@@ -340,8 +353,11 @@ export async function getActiveImportSession(userId: string) {
   const now = Date.now();
   const updatedAtMs = latestBatch.updatedAt instanceof Date ? latestBatch.updatedAt.getTime() : Number(latestBatch.updatedAt);
 
-  // 1. Resumable STAGED batch
-  if (latestBatch.status === IMPORT_BATCH_STATUS.STAGED) {
+  // 1. Resumable STAGED or PROCESSING batch
+  if (
+    latestBatch.status === IMPORT_BATCH_STATUS.STAGED ||
+    latestBatch.status === IMPORT_BATCH_STATUS.PROCESSING
+  ) {
     return {
       canResume: true,
       requiresReupload: false,
@@ -1181,5 +1197,245 @@ export async function getBatchRowInspection(
     rawData,
     mapped,
     issues,
+  };
+}
+
+
+/**
+ * Atomically transitions a batch into PROCESSING from one of the allowed source statuses.
+ * Returns the updated batch row, or null if the conditional lock did not match.
+ */
+export type ImportBatchStatus =
+  (typeof IMPORT_BATCH_STATUS)[keyof typeof IMPORT_BATCH_STATUS];
+
+export async function lockBatchForProcessing(
+  batchId: string,
+  allowedFromStatuses: ImportBatchStatus[],
+  initialProgress: ProgressMetadata
+) {
+  const [updated] = await db
+    .update(adImportBatches)
+    .set({
+      status: IMPORT_BATCH_STATUS.PROCESSING,
+      progressMetadata: JSON.stringify(initialProgress),
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(adImportBatches.id, batchId),
+        inArray(adImportBatches.status, allowedFromStatuses)
+      )
+    )
+    .returning();
+
+  return updated ?? null;
+}
+
+/**
+ * Loads a lowercased campaign-name -> campaign-id lookup map for batch import processing.
+ */
+export async function getBatchCampaignLookup(): Promise<Map<string, string>> {
+  const campaigns = await db
+    .select({ id: adCampaigns.id, name: adCampaigns.name })
+    .from(adCampaigns);
+
+  const map = new Map<string, string>();
+  for (const c of campaigns) {
+    const key = c.name.trim().toLowerCase();
+    if (key && !map.has(key)) {
+      map.set(key, c.id);
+    }
+  }
+  return map;
+}
+
+/**
+ * Marks non-actionable staged rows (`skip` -> `duplicate`, `reject` -> `failed`).
+ */
+export async function markSkippedAndRejectedRows(batchId: string): Promise<void> {
+  await db
+    .update(adImportRows)
+    .set({ status: IMPORT_ROW_STATUS.DUPLICATE })
+    .where(
+      and(
+        eq(adImportRows.batchId, batchId),
+        eq(adImportRows.disposition, "skip"),
+        eq(adImportRows.status, IMPORT_ROW_STATUS.STAGED)
+      )
+    );
+
+  const rejectedRows = await db
+    .select({
+      id: adImportRows.id,
+      validationErrors: adImportRows.validationErrors,
+    })
+    .from(adImportRows)
+    .where(
+      and(
+        eq(adImportRows.batchId, batchId),
+        eq(adImportRows.disposition, "reject"),
+        eq(adImportRows.status, IMPORT_ROW_STATUS.STAGED)
+      )
+    );
+
+  for (const row of rejectedRows) {
+    const issues = parseIssuesJson(row.validationErrors);
+    const firstError = issues.find((i) => i.severity === "error")?.message;
+    await db
+      .update(adImportRows)
+      .set({
+        status: IMPORT_ROW_STATUS.FAILED,
+        errorMessage: firstError || "Rejected during validation.",
+      })
+      .where(eq(adImportRows.id, row.id));
+  }
+}
+
+/**
+ * Fetches actionable rows for initial import (`staged`/`pending`) or retry (`failed`),
+ * guarded by `crmLeadId IS NULL` for idempotency.
+ */
+export async function getActionableImportRows(
+  batchId: string,
+  mode: "initial" | "retry",
+  rowIds?: string[]
+) {
+  const conditions = [
+    eq(adImportRows.batchId, batchId),
+    inArray(adImportRows.disposition, ["import", "flag"]),
+    isNull(adImportRows.crmLeadId),
+  ];
+
+  if (mode === "initial") {
+    conditions.push(
+      inArray(adImportRows.status, [
+        IMPORT_ROW_STATUS.STAGED,
+        IMPORT_ROW_STATUS.PENDING,
+      ])
+    );
+  } else {
+    conditions.push(eq(adImportRows.status, IMPORT_ROW_STATUS.FAILED));
+    if (rowIds && rowIds.length > 0) {
+      conditions.push(inArray(adImportRows.id, rowIds));
+    }
+  }
+
+  return await db
+    .select()
+    .from(adImportRows)
+    .where(and(...conditions))
+    .orderBy(asc(adImportRows.rowNumber));
+}
+
+/**
+ * Resets selected failed rows back to `pending` prior to retry execution.
+ */
+export async function resetRowsForRetry(batchId: string, rowIds: string[]): Promise<void> {
+  if (rowIds.length === 0) return;
+
+  await db
+    .update(adImportRows)
+    .set({
+      status: IMPORT_ROW_STATUS.PENDING,
+      errorMessage: null,
+    })
+    .where(
+      and(
+        eq(adImportRows.batchId, batchId),
+        inArray(adImportRows.id, rowIds),
+        eq(adImportRows.status, IMPORT_ROW_STATUS.FAILED)
+      )
+    );
+}
+
+/**
+ * Persists the per-row outcome after lead intake execution.
+ */
+export async function updateImportRowOutcome(
+  rowId: string,
+  outcome: {
+    status: "imported" | "duplicate" | "failed";
+    crmLeadId?: string | null;
+    errorMessage?: string | null;
+  }
+): Promise<void> {
+  await db
+    .update(adImportRows)
+    .set({
+      status: outcome.status,
+      crmLeadId: outcome.crmLeadId ?? null,
+      errorMessage: outcome.errorMessage ?? null,
+    })
+    .where(eq(adImportRows.id, rowId));
+}
+
+/**
+ * Authoritatively computes batch counts from `ad_import_rows` and marks the batch COMPLETED.
+ */
+export async function finalizeBatchProcessing(batchId: string, mode: "initial" | "retry" = "initial") {
+  const rows = await db
+    .select({
+      status: adImportRows.status,
+      disposition: adImportRows.disposition,
+    })
+    .from(adImportRows)
+    .where(eq(adImportRows.batchId, batchId));
+
+  let importedCount = 0;
+  let duplicateCount = 0;
+  let failedCount = 0;
+  let retryableFailedCount = 0;
+
+  for (const r of rows) {
+    if (r.status === IMPORT_ROW_STATUS.IMPORTED) {
+      importedCount++;
+    } else if (r.status === IMPORT_ROW_STATUS.DUPLICATE) {
+      duplicateCount++;
+    } else if (r.status === IMPORT_ROW_STATUS.FAILED) {
+      failedCount++;
+      if (r.disposition === "import" || r.disposition === "flag") {
+        retryableFailedCount++;
+      }
+    }
+  }
+
+  const totalProcessableRows = rows.filter(
+    (r) => r.disposition === "import" || r.disposition === "flag"
+  ).length;
+
+  const progress: ProgressMetadata = {
+    stage: "completed",
+    mode,
+    currentChunk: 0,
+    totalChunks: 0,
+    processedRows: totalProcessableRows,
+    totalProcessableRows,
+    importedCount,
+    duplicateCount,
+    failedCount,
+    retryableFailedCount,
+    completedAt: Date.now(),
+  };
+
+  const [updated] = await db
+    .update(adImportBatches)
+    .set({
+      status: IMPORT_BATCH_STATUS.COMPLETED,
+      importedCount,
+      duplicateCount,
+      failedCount,
+      progressMetadata: JSON.stringify(progress),
+      updatedAt: new Date(),
+    })
+    .where(eq(adImportBatches.id, batchId))
+    .returning();
+
+  return {
+    batch: updated,
+    importedCount,
+    duplicateCount,
+    failedCount,
+    retryableFailedCount,
+    totalRows: rows.length,
   };
 }
