@@ -365,4 +365,55 @@ describe("Phase 1.8 — End-to-End Import Pipeline Tests", async () => {
     assert.equal(retriedBatch?.duplicateCount, 1); // row 3 matched existing CRM lead on retry
     assert.equal(retriedBatch?.failedCount, 0);
   });
+
+  it("7. Allows invalid email row into CRM with null email and preserves original value in notes", async () => {
+    const batch = await createDraftImportBatch({
+      fileName: "invalid-email-allow.csv",
+      fileSize: 512,
+      userId,
+    });
+    createdBatchIds.push(batch.id);
+    await lockBatchForUpload(batch.id, userId, 512, "invalid-email-allow.csv");
+    await stageUnifiedRowsInChunks(
+      batch.id,
+      [
+        {
+          sheetName: "Sheet1",
+          rowNumber: 2,
+          rawData: {
+            Name: "Invalid Email Allowed",
+            Phone: `+919844${uniqueSuffix.slice(0, 6)}08`,
+            Email: "not-an-email",
+            Notes: "Original note",
+          },
+        },
+      ],
+      { selectedSheet: "Sheet1", headerRowNumber: 1 }
+    );
+    await saveBatchColumnMapping(batch.id, userId, true, {
+      mappings: { Name: "name", Phone: "phone", Email: "email", Notes: "notes" },
+    });
+    await runAndPersistBatchValidation(batch.id, userId, true);
+    await confirmAndStartImport(batch.id, userId, true);
+    const done = await waitForBatchCompletion(batch.id);
+
+    assert.equal(done?.status, IMPORT_BATCH_STATUS.COMPLETED);
+    assert.equal(done?.importedCount, 1);
+
+    const [row] = await db
+      .select()
+      .from(adImportRows)
+      .where(eq(adImportRows.batchId, batch.id))
+      .limit(1);
+    assert.ok(row?.crmLeadId);
+    createdLeadIds.push(row.crmLeadId);
+
+    const [lead] = await db
+      .select()
+      .from(leads)
+      .where(eq(leads.id, row.crmLeadId))
+      .limit(1);
+    assert.equal(lead?.email, null);
+    assert.ok(lead?.notes?.includes("not-an-email"));
+  });
 });

@@ -3,6 +3,7 @@ import { AppError } from "@/lib/errors/AppError";
 import { logger, logBusinessMutation } from "@/lib/logger";
 import { recordAuditLog } from "@/features/audit/services/audit.service";
 import { CacheService, CACHE_TAGS } from "@/lib/cache/cache.service";
+import { createLeadSchema } from "@/features/leads/schemas/lead.schema";
 import { IMPORT_BATCH_STATUS, IMPORT_PROCESSING_CONFIG } from "../constants";
 import type { ColumnMappingConfig } from "../schemas/column-mapping.schema";
 import type { AdvertisingPlatform, IntakeOptions, IntakeResult } from "../types";
@@ -91,13 +92,23 @@ function parseProgressMetadata(raw: string | null | undefined): Partial<Progress
 function buildLeadRawPayload(
   mapped: ReturnType<typeof applyColumnMappingToRow>
 ): Record<string, unknown> {
+  const hasEmail = Boolean(mapped.email && mapped.email.trim() !== "");
+  const isEmailValid =
+    !hasEmail || createLeadSchema.shape.email.safeParse(mapped.email).success;
+
+  let notes = mapped.notes;
+  if (hasEmail && !isEmailValid) {
+    const emailNote = `[Imported invalid email omitted: "${mapped.email}"]`;
+    notes = notes ? `${notes}\n${emailNote}` : emailNote;
+  }
+
   return {
     name: mapped.name,
     phone: mapped.phone,
-    email: mapped.email,
+    email: isEmailValid ? mapped.email : undefined,
     company: mapped.company,
     requirements: mapped.requirements,
-    notes: mapped.notes,
+    notes,
     campaign_name: mapped.campaignName,
     source: mapped.source,
     external_lead_id: mapped.externalLeadId,

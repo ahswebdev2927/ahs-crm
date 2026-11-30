@@ -39,16 +39,35 @@ export const POSSIBLE_DUPLICATE_ACTIONS = [
 
 export type PossibleDuplicateAction = (typeof POSSIBLE_DUPLICATE_ACTIONS)[number];
 
+export const NON_CRITICAL_VALIDATION_ACTIONS = [
+  "allow",
+  "reject",
+] as const;
+
+export type NonCriticalValidationAction =
+  (typeof NON_CRITICAL_VALIDATION_ACTIONS)[number];
+
 export const importRulesSchema = z.object({
   repeatedExternalIdAction: z.literal("skip").default("skip"),
   inFileDuplicateAction: z.literal("skip").default("skip"),
   possibleDuplicateAction: z
     .enum(POSSIBLE_DUPLICATE_ACTIONS)
     .default("flag_and_log_activity"),
+  nonCriticalValidationAction: z
+    .enum(NON_CRITICAL_VALIDATION_ACTIONS)
+    .default("allow"),
   overwriteExistingLeads: z.literal(false).default(false),
 });
 
 export type ImportRulesConfig = z.infer<typeof importRulesSchema>;
+
+export const updateRowDispositionBodySchema = z.object({
+  action: z.enum(NON_CRITICAL_VALIDATION_ACTIONS),
+});
+
+export type UpdateRowDispositionBody = z.infer<
+  typeof updateRowDispositionBodySchema
+>;
 
 export const importPreviewQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),

@@ -16,6 +16,7 @@ import {
   getBatchPreviewPage,
   getBatchRowInspection,
   updateBatchImportRules,
+  updateBatchRowDisposition,
 } from "./import.repository";
 import { IMPORT_BATCH_STATUS } from "../constants";
 
@@ -309,6 +310,11 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
         rowNumber: 5,
         rawData: { Name: "Warn Priority User", Phone: "9876543103", Email: "warn@example.com", Priority: "Urgent" },
       },
+      {
+        sheetName: "default",
+        rowNumber: 6,
+        rawData: { Name: "Bad Phone User", Phone: "123", Email: "badphone@example.com", Priority: "medium" },
+      },
     ]);
 
     await saveBatchColumnMapping(batch.id, userId, false, {
@@ -321,8 +327,8 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
     assert.equal(firstRun.validationSummary.validCount, 1);
     assert.equal(firstRun.validationSummary.duplicateCount, 1);
     assert.equal(firstRun.validationSummary.invalidCount, 1);
-    assert.equal(firstRun.validationSummary.warningCount, 1);
-    assert.equal(firstRun.validationSummary.importableCount, 2);
+    assert.equal(firstRun.validationSummary.warningCount, 2);
+    assert.equal(firstRun.validationSummary.importableCount, 3);
 
     // Second run without force returns cached snapshot
     const secondRun = await runAndPersistBatchValidation(batch.id, userId, false, false);
@@ -337,7 +343,43 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
       search: "",
     });
     assert.equal(invalidPage.rows.length, 1);
-    assert.equal(invalidPage.rows[0].mapped.name, "Bad Email User");
+    assert.equal(invalidPage.rows[0].mapped.name, "Bad Phone User");
+
+    // Per-row override: warning row (invalid email) can be toggled Reject / Allow; invalid (phone) row cannot
+    const warningPage = await getBatchPreviewPage(batch.id, userId, false, true, {
+      page: 1,
+      limit: 25,
+      status: "warning",
+      disposition: "all",
+      search: "",
+    });
+    const badEmailRow = warningPage.rows.find((r) => r.mapped.name === "Bad Email User")!;
+    assert.equal(badEmailRow.disposition, "import");
+
+    const rejectedOverride = await updateBatchRowDisposition(
+      batch.id,
+      badEmailRow.id,
+      userId,
+      false,
+      "reject"
+    );
+    assert.equal(rejectedOverride.disposition, "reject");
+    assert.equal(rejectedOverride.validationSummary.importableCount, 2);
+
+    const allowedOverride = await updateBatchRowDisposition(
+      batch.id,
+      badEmailRow.id,
+      userId,
+      false,
+      "allow"
+    );
+    assert.equal(allowedOverride.disposition, "import");
+    assert.equal(allowedOverride.validationSummary.importableCount, 3);
+
+    await assert.rejects(
+      () => updateBatchRowDisposition(batch.id, invalidPage.rows[0].id, userId, false, "allow"),
+      (err: unknown) => err instanceof Error && "statusCode" in err && (err as { statusCode: number }).statusCode === 400
+    );
     assert.equal(invalidPage.rows[0].disposition, "reject");
 
     // Search filter across name/phone/email
@@ -368,14 +410,39 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
       repeatedExternalIdAction: "skip",
       inFileDuplicateAction: "skip",
       possibleDuplicateAction: "skip",
+      nonCriticalValidationAction: "allow",
       overwriteExistingLeads: false,
     });
     assert.equal(rulesUpdated.importRules.possibleDuplicateAction, "skip");
     assert.deepEqual(rulesUpdated.validationSummary.dispositionSummary, {
-      willImport: 2,
+      willImport: 3,
       willFlag: 0,
       willSkip: 1,
       willReject: 1,
+    });
+
+    // Switch nonCriticalValidationAction -> reject
+    const rejectWarnRules = await updateBatchImportRules(batch.id, userId, false, {
+      repeatedExternalIdAction: "skip",
+      inFileDuplicateAction: "skip",
+      possibleDuplicateAction: "skip",
+      nonCriticalValidationAction: "reject",
+      overwriteExistingLeads: false,
+    });
+    assert.deepEqual(rejectWarnRules.validationSummary.dispositionSummary, {
+      willImport: 1,
+      willFlag: 0,
+      willSkip: 1,
+      willReject: 3,
+    });
+
+    // Switch back to allow so row inspection sees disposition = "import"
+    await updateBatchImportRules(batch.id, userId, false, {
+      repeatedExternalIdAction: "skip",
+      inFileDuplicateAction: "skip",
+      possibleDuplicateAction: "skip",
+      nonCriticalValidationAction: "allow",
+      overwriteExistingLeads: false,
     });
 
     // Row inspection
@@ -392,7 +459,7 @@ describe("Phase 1.1 - Import Repository & Staging Unit Tests", async () => {
 
     const thirdRun = await runAndPersistBatchValidation(batch.id, userId, false, false);
     assert.equal(thirdRun.cached, false);
-    assert.equal(thirdRun.validationSummary.warningCount, 0);
+    assert.equal(thirdRun.validationSummary.warningCount, 1);
     assert.equal(thirdRun.validationSummary.validCount, 2);
   });
 });

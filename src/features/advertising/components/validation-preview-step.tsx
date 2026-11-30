@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import type {
   ImportRulesConfig,
+  NonCriticalValidationAction,
   PossibleDuplicateAction,
   PreviewFilterDisposition,
   PreviewFilterStatus,
@@ -171,6 +172,7 @@ export function ValidationPreviewStep({
   const [isValidating, setIsValidating] = React.useState(true);
   const [isLoadingPage, setIsLoadingPage] = React.useState(false);
   const [isUpdatingRules, setIsUpdatingRules] = React.useState(false);
+  const [updatingRowId, setUpdatingRowId] = React.useState<string | null>(null);
   const [error, setError] = React.useState<string | null>(null);
 
   const [statusFilter, setStatusFilter] = React.useState<PreviewFilterStatus>("all");
@@ -293,8 +295,8 @@ export function ValidationPreviewStep({
     }
   };
 
-  const handleUpdatePossibleDuplicateRule = async (
-    possibleDuplicateAction: PossibleDuplicateAction
+  const handleUpdateImportRules = async (
+    patch: Partial<ImportRulesConfig>
   ) => {
     if (!previewData) return;
     setIsUpdatingRules(true);
@@ -305,7 +307,7 @@ export function ValidationPreviewStep({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           ...previewData.importRules,
-          possibleDuplicateAction,
+          ...patch,
         }),
       });
       const json = await res.json();
@@ -318,6 +320,33 @@ export function ValidationPreviewStep({
       setError(err instanceof Error ? err.message : "Failed to update import rules.");
     } finally {
       setIsUpdatingRules(false);
+    }
+  };
+
+  const handleToggleRowDisposition = async (
+    rowId: string,
+    action: NonCriticalValidationAction
+  ) => {
+    setUpdatingRowId(rowId);
+    setError(null);
+    try {
+      const res = await fetch(
+        `/api/advertising/import/batches/${batchId}/rows/${rowId}`,
+        {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action }),
+        }
+      );
+      const json = await res.json();
+      if (!res.ok || !json.status) {
+        throw new Error(json.message || "Failed to update row action.");
+      }
+      await loadPreviewPage(page, statusFilter, dispositionFilter, debouncedSearch);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to update row action.");
+    } finally {
+      setUpdatingRowId(null);
     }
   };
 
@@ -529,6 +558,9 @@ export function ValidationPreviewStep({
             </div>
             <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
               <span className="px-2 py-0.5 rounded border border-border bg-background text-muted-foreground">
+                Name & Phone Errors: <strong className="text-destructive">Always Reject</strong>
+              </span>
+              <span className="px-2 py-0.5 rounded border border-border bg-background text-muted-foreground">
                 Repeated External ID: <strong className="text-foreground">Skip</strong>
               </span>
               <span className="px-2 py-0.5 rounded border border-border bg-background text-muted-foreground">
@@ -551,7 +583,9 @@ export function ValidationPreviewStep({
                 value={importRules.possibleDuplicateAction}
                 disabled={isUpdatingRules || isValidating}
                 onChange={(e) =>
-                  handleUpdatePossibleDuplicateRule(e.target.value as PossibleDuplicateAction)
+                  handleUpdateImportRules({
+                    possibleDuplicateAction: e.target.value as PossibleDuplicateAction,
+                  })
                 }
                 className="text-xs border border-border rounded-lg bg-background px-2.5 py-1.5 text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
               >
@@ -559,6 +593,37 @@ export function ValidationPreviewStep({
                   Flag as possible duplicate & log repeat inquiry
                 </option>
                 <option value="skip">Skip completely (do not log)</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-2 border-t border-border/60">
+            <div>
+              <label
+                htmlFor="non-critical-validation-action"
+                className="text-xs text-foreground font-medium block"
+              >
+                When email or other non-critical fields (priority, campaign) have issues:
+              </label>
+              <p className="text-[11px] text-muted-foreground">
+                You can also override individual warning rows in the table below.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <select
+                id="non-critical-validation-action"
+                value={importRules.nonCriticalValidationAction ?? "allow"}
+                disabled={isUpdatingRules || isValidating}
+                onChange={(e) =>
+                  handleUpdateImportRules({
+                    nonCriticalValidationAction: e.target
+                      .value as NonCriticalValidationAction,
+                  })
+                }
+                className="text-xs border border-border rounded-lg bg-background px-2.5 py-1.5 text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+              >
+                <option value="allow">Allow & Import (omit invalid email to notes)</option>
+                <option value="reject">Reject Rows</option>
               </select>
             </div>
           </div>
@@ -664,7 +729,25 @@ export function ValidationPreviewStep({
                           <StatusBadge status={row.validationStatus} />
                         </td>
                         <td className="px-3 py-2.5">
-                          <DispositionBadge disposition={row.disposition} />
+                          {row.validationStatus === "warning" ? (
+                            <select
+                              aria-label={`Action for row ${row.rowNumber}`}
+                              value={row.disposition === "reject" ? "reject" : "allow"}
+                              disabled={updatingRowId === row.id || isUpdatingRules}
+                              onChange={(e) =>
+                                handleToggleRowDisposition(
+                                  row.id,
+                                  e.target.value as NonCriticalValidationAction
+                                )
+                              }
+                              className="text-[11px] font-medium border border-border rounded px-2 py-0.5 bg-background text-foreground focus:outline-none focus:ring-2 focus:ring-primary/30"
+                            >
+                              <option value="allow">Allow (Import)</option>
+                              <option value="reject">Reject</option>
+                            </select>
+                          ) : (
+                            <DispositionBadge disposition={row.disposition} />
+                          )}
                         </td>
                         <td className="px-3 py-2.5 font-medium text-foreground max-w-[160px] truncate">
                           {row.mapped.name || <span className="text-destructive italic">Missing</span>}
@@ -715,7 +798,25 @@ export function ValidationPreviewStep({
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-mono text-[11px] text-muted-foreground">#{row.rowNumber}</span>
                       <StatusBadge status={row.validationStatus} />
-                      <DispositionBadge disposition={row.disposition} />
+                      {row.validationStatus === "warning" ? (
+                        <select
+                          aria-label={`Action for row ${row.rowNumber}`}
+                          value={row.disposition === "reject" ? "reject" : "allow"}
+                          disabled={updatingRowId === row.id || isUpdatingRules}
+                          onChange={(e) =>
+                            handleToggleRowDisposition(
+                              row.id,
+                              e.target.value as NonCriticalValidationAction
+                            )
+                          }
+                          className="text-[11px] font-medium border border-border rounded px-2 py-0.5 bg-background text-foreground"
+                        >
+                          <option value="allow">Allow (Import)</option>
+                          <option value="reject">Reject</option>
+                        </select>
+                      ) : (
+                        <DispositionBadge disposition={row.disposition} />
+                      )}
                     </div>
                     <button
                       type="button"

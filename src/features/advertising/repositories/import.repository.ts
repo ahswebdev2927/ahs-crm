@@ -1401,6 +1401,114 @@ export async function updateBatchImportRules(
 }
 
 /**
+ * Allows a user to toggle an individual warning row (e.g. invalid email, priority, campaign)
+ * between Allow ("import") and Reject ("reject"). Name & phone errors remain strictly rejected.
+ */
+export async function updateBatchRowDisposition(
+  batchId: string,
+  rowId: string,
+  userId: string,
+  canManageAll: boolean,
+  action: "allow" | "reject"
+): Promise<{
+  batchId: string;
+  rowId: string;
+  disposition: RowDisposition;
+  validationSummary: ValidationSummary;
+}> {
+  const batch = await db
+    .select()
+    .from(adImportBatches)
+    .where(eq(adImportBatches.id, batchId))
+    .get();
+
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  assertBatchAccess(batch, userId, canManageAll, "validate");
+
+  if (batch.status !== IMPORT_BATCH_STATUS.STAGED) {
+    throw new AppError(
+      `Row actions can only be updated for staged batches (current status: ${batch.status}).`,
+      409,
+      "INVALID_BATCH_STATUS"
+    );
+  }
+
+  if (!batch.validationSummary) {
+    throw new AppError(
+      "Batch must be validated before updating row actions.",
+      400,
+      "VALIDATION_REQUIRED"
+    );
+  }
+
+  const row = await db
+    .select({
+      id: adImportRows.id,
+      validationStatus: adImportRows.validationStatus,
+    })
+    .from(adImportRows)
+    .where(and(eq(adImportRows.id, rowId), eq(adImportRows.batchId, batchId)))
+    .get();
+
+  if (!row) {
+    throw new AppError("Import row not found.", 404, "ROW_NOT_FOUND");
+  }
+
+  if (row.validationStatus !== "warning") {
+    throw new AppError(
+      "Only rows with non-critical field warnings (email, priority, or campaign) can be toggled between Allow and Reject. Name and phone errors are strictly rejected.",
+      400,
+      "ROW_OVERRIDE_NOT_ALLOWED"
+    );
+  }
+
+  const nextDisposition: RowDisposition = action === "allow" ? "import" : "reject";
+  const existingSummary = JSON.parse(batch.validationSummary) as ValidationSummary;
+
+  const updatedSummary = await db.transaction(async (tx) => {
+    await tx
+      .update(adImportRows)
+      .set({ disposition: nextDisposition })
+      .where(eq(adImportRows.id, rowId));
+
+    const allDispositions = await tx
+      .select({ disposition: adImportRows.disposition })
+      .from(adImportRows)
+      .where(eq(adImportRows.batchId, batchId));
+
+    const dispositionSummary = computeDispositionSummary(
+      allDispositions.map((r) => r.disposition ?? "reject")
+    );
+
+    const nextSummary: ValidationSummary = {
+      ...existingSummary,
+      importableCount: dispositionSummary.willImport + dispositionSummary.willFlag,
+      dispositionSummary,
+    };
+
+    await tx
+      .update(adImportBatches)
+      .set({
+        validationSummary: JSON.stringify(nextSummary),
+        updatedAt: new Date(),
+      })
+      .where(eq(adImportBatches.id, batchId));
+
+    return nextSummary;
+  });
+
+  return {
+    batchId,
+    rowId,
+    disposition: nextDisposition,
+    validationSummary: updatedSummary,
+  };
+}
+
+/**
  * Fetches server-paginated validation preview rows for a staged import batch.
  */
 export async function getBatchPreviewPage(

@@ -11,6 +11,7 @@ export const DEFAULT_IMPORT_RULES: ImportRulesConfig = {
   repeatedExternalIdAction: "skip",
   inFileDuplicateAction: "skip",
   possibleDuplicateAction: "flag_and_log_activity",
+  nonCriticalValidationAction: "allow",
   overwriteExistingLeads: false,
 };
 
@@ -76,7 +77,11 @@ export function resolveRowDisposition(
     return "skip";
   }
 
-  if (validationStatus === "valid" || validationStatus === "warning") {
+  if (validationStatus === "warning") {
+    return rules.nonCriticalValidationAction === "reject" ? "reject" : "import";
+  }
+
+  if (validationStatus === "valid") {
     return "import";
   }
 

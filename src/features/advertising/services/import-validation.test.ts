@@ -86,6 +86,59 @@ describe("import-validation.service", () => {
     assert.equal(summary.importableCount, 1);
   });
 
+  it("classifies invalid email with valid name & phone as warning (Allow by default, Reject when configured)", () => {
+    const allowedRun = validateImportBatchRows({
+      rows: [
+        {
+          id: "r-email-warn",
+          rowNumber: 2,
+          sheetName: "default",
+          rawData: { "Full Name": "Valid Name", Phone: "9876543219", Email: "not-an-email" },
+        },
+      ],
+      mappingConfig: baseMapping,
+      platform: "csv",
+      duplicateContext: emptyDuplicateContext(),
+      campaignLookup: emptyCampaignLookup(),
+      importRules: {
+        repeatedExternalIdAction: "skip",
+        inFileDuplicateAction: "skip",
+        possibleDuplicateAction: "flag_and_log_activity",
+        nonCriticalValidationAction: "allow",
+        overwriteExistingLeads: false,
+      },
+    });
+    assert.equal(allowedRun.results[0].validationStatus, "warning");
+    assert.equal(allowedRun.results[0].disposition, "import");
+    assert.equal(allowedRun.summary.invalidCount, 0);
+    assert.equal(allowedRun.summary.warningCount, 1);
+
+    const rejectedRun = validateImportBatchRows({
+      rows: [
+        {
+          id: "r-email-warn",
+          rowNumber: 2,
+          sheetName: "default",
+          rawData: { "Full Name": "Valid Name", Phone: "9876543219", Email: "not-an-email" },
+        },
+      ],
+      mappingConfig: baseMapping,
+      platform: "csv",
+      duplicateContext: emptyDuplicateContext(),
+      campaignLookup: emptyCampaignLookup(),
+      importRules: {
+        repeatedExternalIdAction: "skip",
+        inFileDuplicateAction: "skip",
+        possibleDuplicateAction: "flag_and_log_activity",
+        nonCriticalValidationAction: "reject",
+        overwriteExistingLeads: false,
+      },
+    });
+    assert.equal(rejectedRun.results[0].validationStatus, "warning");
+    assert.equal(rejectedRun.results[0].disposition, "reject");
+    assert.equal(rejectedRun.summary.importableCount, 0);
+  });
+
   it("marks unsupported priority and unmatched/inactive campaign as warning without mutating original value", () => {
     const campaignLookup: CampaignValidationLookup = {
       byLowerName: new Map([

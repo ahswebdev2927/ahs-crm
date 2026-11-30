@@ -120,7 +120,7 @@ export function validateSingleRow(params: {
     });
   }
 
-  // 3. Optional Email Validation (using CRM Zod schema)
+  // 3. Optional Email Validation (warning: user can Allow or Reject)
   let normalizedEmail: string | null = null;
   if (mapped.email && mapped.email.trim() !== "") {
     const emailParsed = emailValidationSchema.safeParse(mapped.email);
@@ -128,8 +128,8 @@ export function validateSingleRow(params: {
       issues.push({
         code: "INVALID_EMAIL",
         field: "email",
-        severity: "error",
-        message: `Invalid email address "${mapped.email}".`,
+        severity: "warning",
+        message: `Invalid email address "${mapped.email}". Can be allowed (omitted from CRM email) or rejected.`,
         originalValue: mapped.email,
       });
     } else {
@@ -371,7 +371,7 @@ export function validateImportBatchRows(params: {
     warningCount,
     duplicateCount,
     invalidCount,
-    importableCount: validCount + warningCount,
+    importableCount: dispositionSummary.willImport + dispositionSummary.willFlag,
     totalRows: results.length,
     validatedAt: new Date().toISOString(),
     dispositionSummary,
