@@ -1,5 +1,5 @@
-import { db } from "@/db";
-import { eq, and, desc, lt, asc, sql, inArray, isNull } from "drizzle-orm";
+import { db, type DbExecutor } from "@/db";
+import { eq, and, desc, lt, asc, sql, inArray, isNull, notInArray, or } from "drizzle-orm";
 import {
   adImportBatches,
   adImportRows,
@@ -52,6 +52,8 @@ export interface CreateDraftBatchInput {
 export interface ProgressMetadata {
   stage: string;
   mode?: "initial" | "retry";
+  workerId?: string;
+  leaseExpiresAt?: number;
   currentChunk?: number;
   totalChunks?: number;
   stagedRows?: number;
@@ -200,20 +202,33 @@ export async function updateBatchProgress(batchId: string, metadata: ProgressMet
 /**
  * Explicitly marks a batch as FAILED and captures diagnostic metadata.
  */
-export async function markBatchFailed(batchId: string, error: { message: string; code?: string }) {
+export async function markBatchFailed(
+  batchId: string,
+  error: { message: string; code?: string },
+  workerId?: string
+) {
+  const conditions = [eq(adImportBatches.id, batchId)];
+  if (workerId) {
+    conditions.push(eq(adImportBatches.status, IMPORT_BATCH_STATUS.PROCESSING));
+    conditions.push(
+      sql`json_extract(${adImportBatches.progressMetadata}, '$.workerId') = ${workerId}`
+    );
+  }
+
   await db
     .update(adImportBatches)
     .set({
       status: IMPORT_BATCH_STATUS.FAILED,
       progressMetadata: JSON.stringify({
         stage: "failed",
+        workerId,
         errorMessage: error.message,
         errorCode: error.code || "UNKNOWN_ERROR",
         failedAt: Date.now(),
       } as ProgressMetadata),
       updatedAt: new Date(),
     })
-    .where(eq(adImportBatches.id, batchId));
+    .where(and(...conditions));
 }
 
 /**
@@ -398,14 +413,41 @@ export async function cancelImportBatch(batchId: string, userId: string) {
     throw new AppError("You do not have permission to cancel this import batch.", 403, "FORBIDDEN");
   }
 
+  if (
+    batch.status === IMPORT_BATCH_STATUS.PROCESSING ||
+    batch.status === IMPORT_BATCH_STATUS.COMPLETED
+  ) {
+    throw new AppError(
+      `Cannot cancel an import batch in "${batch.status}" status.`,
+      409,
+      "INVALID_BATCH_STATE"
+    );
+  }
+
   const [cancelled] = await db
     .update(adImportBatches)
     .set({
       status: IMPORT_BATCH_STATUS.CANCELLED,
       updatedAt: new Date(),
     })
-    .where(eq(adImportBatches.id, batchId))
+    .where(
+      and(
+        eq(adImportBatches.id, batchId),
+        notInArray(adImportBatches.status, [
+          IMPORT_BATCH_STATUS.PROCESSING,
+          IMPORT_BATCH_STATUS.COMPLETED,
+        ])
+      )
+    )
     .returning();
+
+  if (!cancelled) {
+    throw new AppError(
+      "Cannot cancel an import batch while it is processing or already completed.",
+      409,
+      "INVALID_BATCH_STATE"
+    );
+  }
 
   await recordAuditLog({
     userId,
@@ -1349,6 +1391,98 @@ export async function resetRowsForRetry(batchId: string, rowIds: string[]): Prom
 }
 
 /**
+ * Renews the active worker lease and updates progress metadata atomically.
+ * Returns false if this worker has lost ownership (fenced out).
+ */
+export async function renewWorkerLeaseAndUpdateProgress(
+  batchId: string,
+  workerId: string,
+  progress: ProgressMetadata
+): Promise<boolean> {
+  const leaseExpiresAt = Date.now() + 30_000;
+  const payload: ProgressMetadata = {
+    ...progress,
+    workerId,
+    leaseExpiresAt,
+  };
+
+  const updated = await db
+    .update(adImportBatches)
+    .set({
+      progressMetadata: JSON.stringify(payload),
+      updatedAt: new Date(),
+    })
+    .where(
+      and(
+        eq(adImportBatches.id, batchId),
+        eq(adImportBatches.status, IMPORT_BATCH_STATUS.PROCESSING),
+        sql`json_extract(${adImportBatches.progressMetadata}, '$.workerId') = ${workerId}`
+      )
+    )
+    .returning({ id: adImportBatches.id });
+
+  return updated.length > 0;
+}
+
+/**
+ * Atomically claims an expired processing lease via CAS on `updatedAt` and `leaseExpiresAt`.
+ * Returns the updated batch if won, or null if another worker owns a valid lease or won the race.
+ */
+export async function claimStaleProcessingLease(
+  batchId: string,
+  expectedUpdatedAt: Date,
+  nextProgress: ProgressMetadata
+) {
+  const nowMs = Date.now();
+  const [updated] = await db
+    .update(adImportBatches)
+    .set({
+      progressMetadata: JSON.stringify(nextProgress),
+      updatedAt: new Date(nowMs),
+    })
+    .where(
+      and(
+        eq(adImportBatches.id, batchId),
+        eq(adImportBatches.status, IMPORT_BATCH_STATUS.PROCESSING),
+        eq(adImportBatches.updatedAt, expectedUpdatedAt),
+        or(
+          sql`json_extract(${adImportBatches.progressMetadata}, '$.leaseExpiresAt') IS NULL`,
+          sql`json_extract(${adImportBatches.progressMetadata}, '$.leaseExpiresAt') <= ${nowMs}`
+        )
+      )
+    )
+    .returning();
+
+  return updated ?? null;
+}
+
+/**
+ * Finds processing batches whose worker lease has expired for scheduled recovery.
+ */
+export async function findStaleProcessingBatches(limit: number = 5) {
+  const nowMs = Date.now();
+  const fallbackCutoff = new Date(nowMs - 30_000);
+
+  return await db
+    .select()
+    .from(adImportBatches)
+    .where(
+      and(
+        eq(adImportBatches.status, IMPORT_BATCH_STATUS.PROCESSING),
+        or(
+          sql`json_extract(${adImportBatches.progressMetadata}, '$.leaseExpiresAt') <= ${nowMs}`,
+          and(
+            sql`json_extract(${adImportBatches.progressMetadata}, '$.leaseExpiresAt') IS NULL`,
+            lt(adImportBatches.updatedAt, fallbackCutoff)
+          )
+        )
+      )
+    )
+    .orderBy(asc(adImportBatches.updatedAt))
+    .limit(limit);
+}
+
+/**
  * Persists the per-row outcome after lead intake execution.
  */
 export async function updateImportRowOutcome(
@@ -1357,9 +1491,10 @@ export async function updateImportRowOutcome(
     status: "imported" | "duplicate" | "failed";
     crmLeadId?: string | null;
     errorMessage?: string | null;
-  }
+  },
+  executor: DbExecutor = db
 ): Promise<void> {
-  await db
+  await executor
     .update(adImportRows)
     .set({
       status: outcome.status,
@@ -1370,9 +1505,14 @@ export async function updateImportRowOutcome(
 }
 
 /**
- * Authoritatively computes batch counts from `ad_import_rows` and marks the batch COMPLETED.
+ * Authoritatively computes batch counts from `ad_import_rows` and marks the batch COMPLETED,
+ * fenced by the active workerId. Returns null if the worker lost ownership.
  */
-export async function finalizeBatchProcessing(batchId: string, mode: "initial" | "retry" = "initial") {
+export async function finalizeBatchProcessing(
+  batchId: string,
+  workerId: string,
+  mode: "initial" | "retry" = "initial"
+) {
   const rows = await db
     .select({
       status: adImportRows.status,
@@ -1406,6 +1546,7 @@ export async function finalizeBatchProcessing(batchId: string, mode: "initial" |
   const progress: ProgressMetadata = {
     stage: "completed",
     mode,
+    workerId,
     currentChunk: 0,
     totalChunks: 0,
     processedRows: totalProcessableRows,
@@ -1427,8 +1568,18 @@ export async function finalizeBatchProcessing(batchId: string, mode: "initial" |
       progressMetadata: JSON.stringify(progress),
       updatedAt: new Date(),
     })
-    .where(eq(adImportBatches.id, batchId))
+    .where(
+      and(
+        eq(adImportBatches.id, batchId),
+        eq(adImportBatches.status, IMPORT_BATCH_STATUS.PROCESSING),
+        sql`json_extract(${adImportBatches.progressMetadata}, '$.workerId') = ${workerId}`
+      )
+    )
     .returning();
+
+  if (!updated) {
+    return null;
+  }
 
   return {
     batch: updated,

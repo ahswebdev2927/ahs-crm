@@ -1,3 +1,4 @@
+import type { DbExecutor } from "@/db";
 import { AppError } from "@/lib/errors/AppError";
 import { logger } from "@/lib/logger";
 import type { AuthenticatedUserPayload } from "@/features/auth/services/auth.service";
@@ -44,6 +45,7 @@ export interface LogSystemEventInput {
   outcome?: string | null;
   metadata?: ActivityMetadata | Record<string, unknown> | null;
   createdAt?: Date;
+  tx?: DbExecutor;
 }
 
 /**
@@ -324,21 +326,27 @@ export async function logSystemEvent(eventData: LogSystemEventInput): Promise<vo
       metadataObj.formattedAmount = formatActivityCurrency(metadataObj.amountPaise);
     }
 
-    await createActivityRecord({
-      id: crypto.randomUUID(),
-      leadId: eventData.leadId || null,
-      customerId: eventData.customerId || null,
-      userId: eventData.userId,
-      category,
-      type: eventData.type,
-      subject: eventData.subject,
-      description: eventData.description || null,
-      outcome: eventData.outcome || null,
-      metadata: Object.keys(metadataObj).length > 0 ? JSON.stringify(metadataObj) : null,
-      createdAt: now,
-      updatedAt: now,
-    });
+    await createActivityRecord(
+      {
+        id: crypto.randomUUID(),
+        leadId: eventData.leadId || null,
+        customerId: eventData.customerId || null,
+        userId: eventData.userId,
+        category,
+        type: eventData.type,
+        subject: eventData.subject,
+        description: eventData.description || null,
+        outcome: eventData.outcome || null,
+        metadata: Object.keys(metadataObj).length > 0 ? JSON.stringify(metadataObj) : null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      eventData.tx
+    );
   } catch (err) {
+    if (eventData.tx) {
+      throw err;
+    }
     // Non-blocking error logging to protect main business transactions
     logger.error(
       {

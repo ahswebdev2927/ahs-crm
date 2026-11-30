@@ -1,4 +1,4 @@
-import { db } from "@/db";
+import { db, type DbExecutor } from "@/db";
 import { activities, users, customers, type Activity, type NewActivity } from "@/db/schema";
 import { eq, and, or, like, desc, isNull, count } from "drizzle-orm";
 import type { ActivityQueryInput } from "../schemas/activity.schema";
@@ -181,8 +181,11 @@ export async function findCustomerOriginLeadId(customerId: string): Promise<stri
 /**
  * Creates a new activity record.
  */
-export async function createActivityRecord(data: NewActivity): Promise<Activity> {
-  return await db.insert(activities).values(data).returning().get();
+export async function createActivityRecord(
+  data: NewActivity,
+  executor: DbExecutor = db
+): Promise<Activity> {
+  return await executor.insert(activities).values(data).returning().get();
 }
 
 /**

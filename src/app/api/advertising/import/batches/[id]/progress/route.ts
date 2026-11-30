@@ -3,7 +3,8 @@ import { withErrorHandling } from "@/lib/api/withErrorHandling";
 import { successResponse } from "@/lib/api/response";
 import { checkAnyPermission } from "@/features/auth/services/authorization.service";
 import { getImportBatchById } from "@/features/advertising/repositories/import.repository";
-import { ADVERTISING_PERMISSIONS } from "@/features/advertising/constants";
+import { ensureImportBatchProcessingResumed } from "@/features/advertising/services/import-processing.service";
+import { ADVERTISING_PERMISSIONS, IMPORT_BATCH_STATUS } from "@/features/advertising/constants";
 import { AppError } from "@/lib/errors/AppError";
 
 export const GET = withErrorHandling(async (_request: NextRequest, context) => {
@@ -29,6 +30,17 @@ export const GET = withErrorHandling(async (_request: NextRequest, context) => {
   const isManager = user.role.code === "super_admin" || user.permissions.includes(ADVERTISING_PERMISSIONS.MANAGE);
   if (batch.createdById !== user.id && !isManager) {
     throw new AppError("You do not have permission to view progress for this import batch.", 403, "FORBIDDEN");
+  }
+
+  if (batch.status === IMPORT_BATCH_STATUS.PROCESSING) {
+    const didResume = await ensureImportBatchProcessingResumed(batch.id);
+    if (didResume) {
+      const refreshed = await getImportBatchById(batch.id);
+      if (refreshed) {
+        batch.progressMetadata = refreshed.progressMetadata;
+        batch.status = refreshed.status;
+      }
+    }
   }
 
   const metadata = batch.progressMetadata ? JSON.parse(batch.progressMetadata) : {};

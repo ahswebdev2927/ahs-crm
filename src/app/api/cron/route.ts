@@ -4,6 +4,7 @@ import { validateCronSecret, CRON_RESPONSE_HEADERS } from "@/lib/cron-auth";
 import { executeNotificationCron } from "@/features/notifications/services/notification-cron.service";
 import { executeRateLimitCleanup } from "@/features/security/services/rate-limit-cleanup.service";
 import { executeSessionCleanup } from "@/features/security/services/session-cleanup.service";
+import { executeStaleImportRecovery } from "@/features/advertising/services/import-processing.service";
 
 /**
  * Consolidated master cron handler for Cron-job.org and remote schedulers.
@@ -19,10 +20,11 @@ async function handleMasterCron(request: NextRequest) {
   validateCronSecret(request);
   const startTime = Date.now();
 
-  const [notifications, rateLimits, sessions] = await Promise.all([
+  const [notifications, rateLimits, sessions, importRecovery] = await Promise.all([
     executeNotificationCron(),
     executeRateLimitCleanup(),
     executeSessionCleanup(),
+    executeStaleImportRecovery(),
   ]);
 
   const durationMs = Date.now() - startTime;
@@ -37,6 +39,7 @@ async function handleMasterCron(request: NextRequest) {
         notifications,
         rateLimits,
         sessions,
+        importRecovery,
       },
     },
     {

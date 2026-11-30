@@ -1,3 +1,4 @@
+import type { DbExecutor } from "@/db";
 import { logger } from "@/lib/logger";
 import {
   findActiveRulesForCampaign,
@@ -63,9 +64,10 @@ export function calculateNextRecipient(
  * If no matching rule: returns null (enters unassigned queue).
  */
 export async function resolveLeadOwner(
-  campaignId?: string | null
+  campaignId?: string | null,
+  executor?: DbExecutor
 ): Promise<ResolvedLeadOwner> {
-  const rules = await findActiveRulesForCampaign(campaignId);
+  const rules = await findActiveRulesForCampaign(campaignId, executor);
 
   if (rules.length === 0) {
     logger.debug({ campaignId }, "No active assignment rules found; lead remains unassigned.");
@@ -81,7 +83,7 @@ export async function resolveLeadOwner(
   if (primaryMethod === "single") {
     const singleRule = rules.find((r) => r.isActive);
     if (singleRule) {
-      await incrementAssignedCount(singleRule.id).catch((err) => {
+      await incrementAssignedCount(singleRule.id, executor).catch((err) => {
         logger.warn({ err, ruleId: singleRule.id }, "Failed to increment single rule count");
       });
       return {
@@ -96,7 +98,7 @@ export async function resolveLeadOwner(
   if (primaryMethod === "percentage") {
     const nextRecipient = calculateNextRecipient(rules);
     if (nextRecipient) {
-      await incrementAssignedCount(nextRecipient.id).catch((err) => {
+      await incrementAssignedCount(nextRecipient.id, executor).catch((err) => {
         logger.warn({ err, ruleId: nextRecipient.id }, "Failed to increment percentage rule count");
       });
       return {

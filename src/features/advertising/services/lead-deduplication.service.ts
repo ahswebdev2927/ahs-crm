@@ -1,4 +1,4 @@
-import { db } from "@/db";
+import { db, type DbExecutor } from "@/db";
 import { eq, and, or, sql, ne, inArray } from "drizzle-orm";
 import { leads, adIncomingLeads } from "@/db/schema";
 import type { AdvertisingPlatform, NormalizedLead, DuplicateCheckResult } from "../types";
@@ -189,7 +189,8 @@ export function checkDuplicateInContext(
  */
 export async function checkDuplicate(
   lead: NormalizedLead,
-  excludeIncomingLeadId?: string | null
+  excludeIncomingLeadId?: string | null,
+  executor: DbExecutor = db
 ): Promise<DuplicateCheckResult> {
   // Check 1: Exact Match on Platform & External Lead ID (excluding current pending record)
   if (lead.externalLeadId && lead.externalLeadId.trim() !== "") {
@@ -202,7 +203,7 @@ export async function checkDuplicate(
       conditions.push(ne(adIncomingLeads.id, excludeIncomingLeadId));
     }
 
-    const existingSubmission = await db
+    const existingSubmission = await executor
       .select({
         id: adIncomingLeads.id,
         crmLeadId: adIncomingLeads.crmLeadId,
@@ -227,7 +228,7 @@ export async function checkDuplicate(
     const normalizedPhone = lead.phone.trim();
 
     // Check exact phone or phone ending with 10 digits
-    const matchedByPhone = await db
+    const matchedByPhone = await executor
       .select({ id: leads.id, name: leads.name, phone: leads.phone })
       .from(leads)
       .where(
@@ -254,7 +255,7 @@ export async function checkDuplicate(
   if (lead.email && lead.email.trim() !== "") {
     const normalizedEmail = lead.email.trim().toLowerCase();
 
-    const matchedByEmail = await db
+    const matchedByEmail = await executor
       .select({ id: leads.id, name: leads.name, email: leads.email })
       .from(leads)
       .where(sql`lower(${leads.email}) = ${normalizedEmail}`)

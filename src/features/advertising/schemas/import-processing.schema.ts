@@ -33,6 +33,8 @@ export type ImportProcessingStage = (typeof IMPORT_PROCESSING_STAGES)[number];
 export interface ImportProcessingProgressMetadata {
   stage: string;
   mode?: "initial" | "retry";
+  workerId?: string;
+  leaseExpiresAt?: number;
   currentChunk: number;
   totalChunks: number;
   processedRows: number;

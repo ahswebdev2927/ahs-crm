@@ -14,6 +14,9 @@ export const client = createClient({
 
 export const db = drizzle(client, { schema });
 
+export type DbTransaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
+export type DbExecutor = typeof db | DbTransaction;
+
 // Enable SQLite Write-Ahead Logging (WAL) and foreign keys enforcement locally for development
 if (url.startsWith("file:")) {
   (async () => {

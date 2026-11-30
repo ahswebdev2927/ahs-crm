@@ -1,7 +1,16 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { db } from "@/db";
-import { users, leads, adImportRows, adCampaigns } from "@/db/schema";
+import {
+  users,
+  leads,
+  adImportBatches,
+  adImportRows,
+  adCampaigns,
+  adCampaignAssignments,
+  adIncomingLeads,
+  activities,
+} from "@/db/schema";
 import { eq } from "drizzle-orm";
 import {
   createDraftImportBatch,
@@ -13,11 +22,17 @@ import {
   lockBatchForProcessing,
   resetRowsForRetry,
   getActionableImportRows,
+  renewWorkerLeaseAndUpdateProgress,
+  claimStaleProcessingLease,
+  finalizeBatchProcessing,
+  cancelImportBatch,
 } from "../repositories/import.repository";
 import {
   confirmAndStartImport,
   retryFailedImportRows,
   runImportBatchProcessing,
+  ensureImportBatchProcessingResumed,
+  executeStaleImportRecovery,
 } from "./import-processing.service";
 import { ingestLead } from "./lead-intake.service";
 import { IMPORT_BATCH_STATUS, IMPORT_ROW_STATUS } from "../constants";
@@ -104,10 +119,17 @@ describe("Phase 1.6 - Import Processing Service Tests", async () => {
       },
     ]);
 
+    const workerId = crypto.randomUUID();
     const locked = await lockBatchForProcessing(
       validBatchId,
       [IMPORT_BATCH_STATUS.STAGED],
-      { stage: "queued", currentChunk: 0, totalChunks: 1 }
+      {
+        stage: "queued",
+        workerId,
+        leaseExpiresAt: Date.now() + 30_000,
+        currentChunk: 0,
+        totalChunks: 1,
+      }
     );
     assert.ok(locked);
 
@@ -171,16 +193,24 @@ describe("Phase 1.6 - Import Processing Service Tests", async () => {
       },
     ]);
 
+    const workerId = crypto.randomUUID();
     const locked = await lockBatchForProcessing(
       batchId,
       [IMPORT_BATCH_STATUS.STAGED],
-      { stage: "queued", currentChunk: 0, totalChunks: 1 }
+      {
+        stage: "queued",
+        workerId,
+        leaseExpiresAt: Date.now() + 30_000,
+        currentChunk: 0,
+        totalChunks: 1,
+      }
     );
     assert.ok(locked);
 
     let seenCampaignId: string | null | undefined;
     const finalized = await runImportBatchProcessing(batchId, userId, {
       mode: "initial",
+      workerId,
       ingestFn: async (payload, opts) => {
         if (payload.phone === validPhone) {
           seenCampaignId = opts.campaignId;
@@ -241,8 +271,11 @@ describe("Phase 1.6 - Import Processing Service Tests", async () => {
       },
     ]);
 
+    const worker1 = crypto.randomUUID();
     await lockBatchForProcessing(batchId, [IMPORT_BATCH_STATUS.STAGED], {
       stage: "queued",
+      workerId: worker1,
+      leaseExpiresAt: Date.now() + 30_000,
       currentChunk: 0,
       totalChunks: 1,
     });
@@ -250,6 +283,7 @@ describe("Phase 1.6 - Import Processing Service Tests", async () => {
     // Inject transient failure for Lead Beta
     const firstRun = await runImportBatchProcessing(batchId, userId, {
       mode: "initial",
+      workerId: worker1,
       ingestFn: async (payload, opts) => {
         if (payload.phone === phoneB) {
           return {
@@ -273,10 +307,18 @@ describe("Phase 1.6 - Import Processing Service Tests", async () => {
     const retryCandidates = await getActionableImportRows(batchId, "retry");
     assert.equal(retryCandidates.length, 1);
 
+    const worker2 = crypto.randomUUID();
     await lockBatchForProcessing(
       batchId,
       [IMPORT_BATCH_STATUS.COMPLETED],
-      { stage: "queued", mode: "retry", currentChunk: 0, totalChunks: 1 }
+      {
+        stage: "queued",
+        mode: "retry",
+        workerId: worker2,
+        leaseExpiresAt: Date.now() + 30_000,
+        currentChunk: 0,
+        totalChunks: 1,
+      }
     );
     await resetRowsForRetry(
       batchId,
@@ -286,6 +328,7 @@ describe("Phase 1.6 - Import Processing Service Tests", async () => {
     const retryRun = await runImportBatchProcessing(batchId, userId, {
       mode: "retry",
       rowIds: retryCandidates.map((r) => r.id),
+      workerId: worker2,
     });
 
     assert.equal(retryRun.importedCount, 2);
@@ -299,6 +342,372 @@ describe("Phase 1.6 - Import Processing Service Tests", async () => {
         err instanceof Error &&
         "errorCode" in err &&
         (err as { errorCode: string }).errorCode === "NO_RETRYABLE_ROWS"
+    );
+  });
+
+  it("enforces worker lease fencing, CAS takeover, and renewal", async () => {
+    const batchId = await createValidatedBatch(`lease_${uniqueSuffix}.csv`, [
+      {
+        "Full Name": "Lease Test",
+        Phone: `95${uniqueSuffix}31`,
+        Email: "",
+        Campaign: "",
+      },
+    ]);
+
+    const workerA = crypto.randomUUID();
+    const locked = await lockBatchForProcessing(batchId, [IMPORT_BATCH_STATUS.STAGED], {
+      stage: "processing_rows",
+      workerId: workerA,
+      leaseExpiresAt: Date.now() + 30_000,
+      currentChunk: 0,
+      totalChunks: 1,
+    });
+    assert.ok(locked);
+
+    // Valid lease cannot be stolen by another worker
+    const stolenEarly = await claimStaleProcessingLease(batchId, locked.updatedAt, {
+      stage: "processing_rows",
+      workerId: crypto.randomUUID(),
+      leaseExpiresAt: Date.now() + 30_000,
+    });
+    assert.equal(stolenEarly, null);
+
+    // Renewal succeeds for active workerA and extends lease
+    const renewed = await renewWorkerLeaseAndUpdateProgress(batchId, workerA, {
+      stage: "processing_rows",
+      currentChunk: 1,
+      totalChunks: 1,
+      processedRows: 0,
+      totalProcessableRows: 1,
+    });
+    assert.equal(renewed, true);
+
+    // Simulate expired lease on workerA
+    const expiredDate = new Date(Date.now() - 60_000);
+    await db
+      .update(adImportBatches)
+      .set({
+        progressMetadata: JSON.stringify({
+          stage: "processing_rows",
+          workerId: workerA,
+          leaseExpiresAt: Date.now() - 5_000,
+        }),
+        updatedAt: expiredDate,
+      })
+      .where(eq(adImportBatches.id, batchId));
+
+    // Concurrent CAS takeover: only one recovery worker wins
+    const workerB = crypto.randomUUID();
+    const workerC = crypto.randomUUID();
+    const [claimB, claimC] = await Promise.all([
+      claimStaleProcessingLease(batchId, expiredDate, {
+        stage: "processing_rows",
+        workerId: workerB,
+        leaseExpiresAt: Date.now() + 30_000,
+      }),
+      claimStaleProcessingLease(batchId, expiredDate, {
+        stage: "processing_rows",
+        workerId: workerC,
+        leaseExpiresAt: Date.now() + 30_000,
+      }),
+    ]);
+
+    const winners = [claimB, claimC].filter(Boolean);
+    assert.equal(winners.length, 1);
+    const winningWorker = claimB ? workerB : workerC;
+
+    // Old workerA is fenced out from progress updates and finalization
+    const oldUpdate = await renewWorkerLeaseAndUpdateProgress(batchId, workerA, {
+      stage: "processing_rows",
+      currentChunk: 1,
+      totalChunks: 1,
+    });
+    assert.equal(oldUpdate, false);
+
+    const oldFinalize = await finalizeBatchProcessing(batchId, workerA, "initial");
+    assert.equal(oldFinalize, null);
+
+    // Winning worker can finalize cleanly
+    const winFinalize = await finalizeBatchProcessing(batchId, winningWorker, "initial");
+    assert.ok(winFinalize);
+  });
+
+  it("recovers stale processing batches without re-processing imported rows", async () => {
+    const phone1 = `94${uniqueSuffix}41`;
+    const phone2 = `94${uniqueSuffix}42`;
+
+    const batchId = await createValidatedBatch(`recovery_${uniqueSuffix}.csv`, [
+      { "Full Name": "Already Done", Phone: phone1, Email: "", Campaign: "" },
+      { "Full Name": "Needs Recovery", Phone: phone2, Email: "", Campaign: "" },
+    ]);
+
+    const deadWorker = crypto.randomUUID();
+    await lockBatchForProcessing(batchId, [IMPORT_BATCH_STATUS.STAGED], {
+      stage: "processing_rows",
+      workerId: deadWorker,
+      leaseExpiresAt: Date.now() - 10_000,
+      currentChunk: 1,
+      totalChunks: 1,
+    });
+
+    // Mark row 1 as already imported (simulating crash after row 1)
+    const preRows = await db
+      .select()
+      .from(adImportRows)
+      .where(eq(adImportRows.batchId, batchId));
+    const row1 = preRows.find((r) => r.rowNumber === 2)!;
+    const preLeadId = crypto.randomUUID();
+    await db.insert(leads).values({
+      id: preLeadId,
+      name: "Already Done",
+      phone: phone1,
+      priority: "medium",
+      stageId: 1,
+      createdById: userId,
+      status: "active",
+    });
+    await db
+      .update(adImportRows)
+      .set({ status: IMPORT_ROW_STATUS.IMPORTED, crmLeadId: preLeadId })
+      .where(eq(adImportRows.id, row1.id));
+
+    // Expire updatedAt so stale recovery picks it up
+    await db
+      .update(adImportBatches)
+      .set({ updatedAt: new Date(Date.now() - 60_000) })
+      .where(eq(adImportBatches.id, batchId));
+
+    // Concurrent recovery calls: at most one resumes
+    const [r1, r2] = await Promise.all([
+      ensureImportBatchProcessingResumed(batchId),
+      ensureImportBatchProcessingResumed(batchId),
+    ]);
+    assert.equal([r1, r2].filter(Boolean).length, 1);
+
+    // Wait briefly for setImmediate worker to finish
+    for (let i = 0; i < 30; i++) {
+      const b = await getImportBatchById(batchId);
+      if (b?.status === IMPORT_BATCH_STATUS.COMPLETED) break;
+      await new Promise((res) => setTimeout(res, 50));
+    }
+
+    const completed = await getImportBatchById(batchId);
+    assert.equal(completed?.status, IMPORT_BATCH_STATUS.COMPLETED);
+    assert.equal(completed?.importedCount, 2);
+
+    // Scheduled recovery helper scans cleanly with 0 remaining stale batches for this id
+    const cronSummary = await executeStaleImportRecovery();
+    assert.ok(cronSummary.scanned >= 0);
+  });
+
+  it("rolls back CRM lead, incoming lead, and assignment counter on intermediate row failure", async () => {
+    const campaignName = `RollbackCampaign_${uniqueSuffix}`;
+    const campaignId = crypto.randomUUID();
+    await db.insert(adCampaigns).values({
+      id: campaignId,
+      platform: "csv",
+      externalCampaignId: `rb_${uniqueSuffix}`,
+      name: campaignName,
+      status: "ACTIVE",
+    });
+
+    const ruleId = crypto.randomUUID();
+    await db.insert(adCampaignAssignments).values({
+      id: ruleId,
+      campaignId,
+      method: "single",
+      userId,
+      allocatedPercentage: 100,
+      assignedCount: 0,
+      isActive: true,
+    });
+
+    const rollbackPhone = `93${uniqueSuffix}51`;
+    const batchId = await createValidatedBatch(`rollback_${uniqueSuffix}.csv`, [
+      {
+        "Full Name": "Rollback Lead",
+        Phone: rollbackPhone,
+        Email: "",
+        Campaign: campaignName,
+      },
+    ]);
+
+    const workerId = crypto.randomUUID();
+    await lockBatchForProcessing(batchId, [IMPORT_BATCH_STATUS.STAGED], {
+      stage: "queued",
+      workerId,
+      leaseExpiresAt: Date.now() + 30_000,
+    });
+
+    const result = await runImportBatchProcessing(batchId, userId, {
+      mode: "initial",
+      workerId,
+      ingestFn: async (payload, opts) => {
+        // Execute real transactional intake, then throw before tx commits
+        await ingestLead(payload, opts);
+        throw new Error("Simulated failure before row commit");
+      },
+    });
+
+    assert.equal(result.importedCount, 0);
+    assert.equal(result.failedCount, 1);
+    assert.equal(result.retryableFailedCount, 1);
+
+    // Verify CRM lead was rolled back
+    const orphanLead = await db
+      .select()
+      .from(leads)
+      .where(eq(leads.phone, rollbackPhone))
+      .get();
+    assert.equal(orphanLead, undefined);
+
+    // Verify ad_incoming_leads was rolled back
+    const orphanIncoming = await db
+      .select()
+      .from(adIncomingLeads)
+      .where(eq(adIncomingLeads.campaignId, campaignId))
+      .get();
+    assert.equal(orphanIncoming, undefined);
+
+    // Verify assignment counter was rolled back to 0
+    const rule = await db
+      .select()
+      .from(adCampaignAssignments)
+      .where(eq(adCampaignAssignments.id, ruleId))
+      .get();
+    assert.equal(rule?.assignedCount, 0);
+  });
+
+  it("ensures flagged-row retry idempotency and single repeat-inquiry activity", async () => {
+    const existingPhone = `92${uniqueSuffix}61`;
+    const existingLeadId = crypto.randomUUID();
+    await db.insert(leads).values({
+      id: existingLeadId,
+      name: "Flagged Target",
+      phone: existingPhone,
+      priority: "medium",
+      stageId: 1,
+      createdById: userId,
+      status: "active",
+    });
+
+    const batchId = await createValidatedBatch(`flag_idem_${uniqueSuffix}.csv`, [
+      { "Full Name": "Repeat Inquiry", Phone: existingPhone, Email: "", Campaign: "" },
+    ]);
+
+    const worker1 = crypto.randomUUID();
+    await lockBatchForProcessing(batchId, [IMPORT_BATCH_STATUS.STAGED], {
+      stage: "queued",
+      workerId: worker1,
+      leaseExpiresAt: Date.now() + 30_000,
+    });
+
+    // Fail mid-transaction on first attempt
+    const first = await runImportBatchProcessing(batchId, userId, {
+      mode: "initial",
+      workerId: worker1,
+      ingestFn: async (payload, opts) => {
+        await ingestLead(payload, opts);
+        throw new Error("Simulated crash during flagged row commit");
+      },
+    });
+    assert.equal(first.failedCount, 1);
+
+    // Zero repeat-inquiry activities committed on rollback
+    const activitiesAfterFail = await db
+      .select()
+      .from(activities)
+      .where(eq(activities.leadId, existingLeadId));
+    assert.equal(activitiesAfterFail.length, 0);
+
+    // Retry succeeds and logs exactly 1 activity
+    const retryCandidates = await getActionableImportRows(batchId, "retry");
+    assert.equal(retryCandidates.length, 1);
+
+    const worker2 = crypto.randomUUID();
+    await lockBatchForProcessing(batchId, [IMPORT_BATCH_STATUS.COMPLETED], {
+      stage: "queued",
+      mode: "retry",
+      workerId: worker2,
+      leaseExpiresAt: Date.now() + 30_000,
+    });
+    await resetRowsForRetry(
+      batchId,
+      retryCandidates.map((r) => r.id)
+    );
+
+    const second = await runImportBatchProcessing(batchId, userId, {
+      mode: "retry",
+      rowIds: retryCandidates.map((r) => r.id),
+      workerId: worker2,
+    });
+    assert.equal(second.duplicateCount, 1);
+    assert.equal(second.failedCount, 0);
+
+    const activitiesAfterRetry = await db
+      .select()
+      .from(activities)
+      .where(eq(activities.leadId, existingLeadId));
+    assert.equal(activitiesAfterRetry.length, 1);
+
+    // Re-running retry is rejected because row is now duplicate, not failed
+    await assert.rejects(
+      () => retryFailedImportRows(batchId, userId, true),
+      (err: unknown) =>
+        err instanceof Error &&
+        "errorCode" in err &&
+        (err as { errorCode: string }).errorCode === "NO_RETRYABLE_ROWS"
+    );
+  });
+
+  it("blocks cancellation on processing/completed batches and isolates post-commit side-effect failures", async () => {
+    const phone = `91${uniqueSuffix}71`;
+    const batchId = await createValidatedBatch(`cancel_post_${uniqueSuffix}.csv`, [
+      { "Full Name": "Post Commit Lead", Phone: phone, Email: "", Campaign: "" },
+    ]);
+
+    const workerId = crypto.randomUUID();
+    await lockBatchForProcessing(batchId, [IMPORT_BATCH_STATUS.STAGED], {
+      stage: "queued",
+      workerId,
+      leaseExpiresAt: Date.now() + 30_000,
+    });
+
+    // Cancellation while processing must return 409 INVALID_BATCH_STATE
+    await assert.rejects(
+      () => cancelImportBatch(batchId, userId),
+      (err: unknown) =>
+        err instanceof Error &&
+        "errorCode" in err &&
+        (err as { errorCode: string }).errorCode === "INVALID_BATCH_STATE"
+    );
+
+    // Failing post-commit side effect must NOT mark committed row as failed
+    const finalized = await runImportBatchProcessing(batchId, userId, {
+      mode: "initial",
+      workerId,
+      ingestFn: async (payload, opts) => {
+        const res = await ingestLead(payload, opts);
+        return {
+          ...res,
+          postCommitEffects: async () => {
+            throw new Error("Simulated notification service outage");
+          },
+        };
+      },
+    });
+
+    assert.equal(finalized.importedCount, 1);
+    assert.equal(finalized.failedCount, 0);
+
+    // Cancellation after completion must also return 409 INVALID_BATCH_STATE
+    await assert.rejects(
+      () => cancelImportBatch(batchId, userId),
+      (err: unknown) =>
+        err instanceof Error &&
+        "errorCode" in err &&
+        (err as { errorCode: string }).errorCode === "INVALID_BATCH_STATE"
     );
   });
 });

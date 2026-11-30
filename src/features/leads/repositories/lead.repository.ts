@@ -1,4 +1,4 @@
-import { db } from "@/db";
+import { db, type DbExecutor } from "@/db";
 import { eq, and, or, like, sql, desc, asc, count, gte, lte } from "drizzle-orm";
 import {
   leads,
@@ -148,8 +148,11 @@ export const findLeads = async (
   return { items, total };
 };
 
-export const findLeadById = async (id: string): Promise<LeadDetail | null> => {
-  const leadRow = await db
+export const findLeadById = async (
+  id: string,
+  executor: DbExecutor = db
+): Promise<LeadDetail | null> => {
+  const leadRow = await executor
     .select({
       lead: leads,
       stage: leadStages,
@@ -170,7 +173,7 @@ export const findLeadById = async (id: string): Promise<LeadDetail | null> => {
   // Fetch creator info
   let createdByInfo = null;
   if (leadRow.lead.createdById) {
-    const creator = await db
+    const creator = await executor
       .select({ id: users.id, name: users.name, email: users.email })
       .from(users)
       .where(eq(users.id, leadRow.lead.createdById))
@@ -179,7 +182,7 @@ export const findLeadById = async (id: string): Promise<LeadDetail | null> => {
   }
 
   // Fetch stage history with relations
-  const historyRows = await db
+  const historyRows = await executor
     .select({
       history: leadStageHistory,
       fromStage: {
@@ -206,7 +209,7 @@ export const findLeadById = async (id: string): Promise<LeadDetail | null> => {
 
   // Fetch toStage separately to avoid multiple joins on same table in simple select
   const stageMap = new Map<number, LeadStageItem>();
-  const allStages = await findLeadStages();
+  const allStages = await findLeadStages(executor);
   allStages.forEach((s) => stageMap.set(s.id, s));
 
   const stageHistory = historyRows.map((h) => ({
@@ -217,7 +220,7 @@ export const findLeadById = async (id: string): Promise<LeadDetail | null> => {
   }));
 
   // Fetch partners
-  const partnerRows = await db
+  const partnerRows = await executor
     .select({
       partnerRel: leadPartners,
       partnerUser: {
@@ -235,7 +238,7 @@ export const findLeadById = async (id: string): Promise<LeadDetail | null> => {
     partner: p.partnerUser && p.partnerUser.id ? p.partnerUser : null,
   }));
 
-  const activities = await findLeadActivitiesByLeadId(id);
+  const activities = await findLeadActivitiesByLeadId(id, executor);
 
   return {
     ...leadRow.lead,
@@ -285,8 +288,11 @@ export const createLeadActivityRecord = async (
   };
 };
 
-export const findLeadActivitiesByLeadId = async (leadId: string): Promise<LeadActivityItem[]> => {
-  const rows = await db
+export const findLeadActivitiesByLeadId = async (
+  leadId: string,
+  executor: DbExecutor = db
+): Promise<LeadActivityItem[]> => {
+  const rows = await executor
     .select({
       activity: leadActivities,
       user: {
@@ -308,12 +314,13 @@ export const findLeadActivitiesByLeadId = async (leadId: string): Promise<LeadAc
 };
 
 export const createLeadRecord = async (
-  input: CreateLeadInput & { createdById: string; ownerId: string | null }
+  input: CreateLeadInput & { createdById: string; ownerId: string | null },
+  executor: DbExecutor = db
 ): Promise<LeadItem> => {
   const newLeadId = crypto.randomUUID();
   const now = new Date();
 
-  await db.insert(leads).values({
+  await executor.insert(leads).values({
     id: newLeadId,
     name: input.name,
     company: input.company ?? null,
@@ -331,7 +338,7 @@ export const createLeadRecord = async (
     updatedAt: now,
   });
 
-  const created = await findLeadById(newLeadId);
+  const created = await findLeadById(newLeadId, executor);
   if (!created) {
     throw new Error("Failed to retrieve created lead record.");
   }
@@ -433,8 +440,10 @@ export const updateLeadStageWithHistory = async (
   return updated;
 };
 
-export const findLeadStages = async (): Promise<LeadStageItem[]> => {
-  return await db.select().from(leadStages).orderBy(asc(leadStages.order));
+export const findLeadStages = async (
+  executor: DbExecutor = db
+): Promise<LeadStageItem[]> => {
+  return await executor.select().from(leadStages).orderBy(asc(leadStages.order));
 };
 
 export const getLeadStageById = async (stageId: number): Promise<LeadStageItem | null> => {

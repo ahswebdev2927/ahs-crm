@@ -1,3 +1,5 @@
+import type { DbExecutor } from "@/db";
+
 /**
  * Core Domain Types for AHS CRM V2 - Advertising & Lead Acquisition
  */
@@ -54,6 +56,7 @@ export interface IntakeResult {
   isDuplicate: boolean;
   duplicateOfLeadId?: string | null;
   error?: string | null;
+  postCommitEffects?: () => Promise<void>;
 }
 
 export interface IntakeOptions {
@@ -65,6 +68,9 @@ export interface IntakeOptions {
   sourceLabel?: string | null;
   creatorId?: string | null;
   rawPayload: Record<string, unknown>;
+  tx?: DbExecutor;
+  deferSideEffects?: boolean;
+  importRowId?: string;
 }
 
 export interface CampaignAssignmentRuleItem {

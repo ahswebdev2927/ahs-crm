@@ -1,4 +1,4 @@
-import { db } from "@/db";
+import { db, type DbExecutor } from "@/db";
 import { eq, and, sql, isNull } from "drizzle-orm";
 import { adCampaignAssignments, users } from "@/db/schema";
 import type {
@@ -13,13 +13,14 @@ import type { SingleAssignmentRuleInput } from "../schemas/advertising.schema";
  */
 
 export async function findActiveRulesForCampaign(
-  campaignId?: string | null
+  campaignId?: string | null,
+  executor: DbExecutor = db
 ): Promise<CampaignAssignmentRuleItem[]> {
   const whereClause = campaignId
     ? and(eq(adCampaignAssignments.campaignId, campaignId), eq(adCampaignAssignments.isActive, true))
     : and(isNull(adCampaignAssignments.campaignId), eq(adCampaignAssignments.isActive, true));
 
-  const rows = await db
+  const rows = await executor
     .select({
       rule: adCampaignAssignments,
       user: {
@@ -35,7 +36,7 @@ export async function findActiveRulesForCampaign(
 
   // If campaign-specific rules were searched but none found, fallback to global/default rules
   if (campaignId && rows.length === 0) {
-    const globalRows = await db
+    const globalRows = await executor
       .select({
         rule: adCampaignAssignments,
         user: {
@@ -67,9 +68,12 @@ export async function findActiveRulesForCampaign(
     }));
 }
 
-export async function incrementAssignedCount(ruleId: string): Promise<void> {
+export async function incrementAssignedCount(
+  ruleId: string,
+  executor: DbExecutor = db
+): Promise<void> {
   const now = new Date();
-  await db
+  await executor
     .update(adCampaignAssignments)
     .set({
       assignedCount: sql`${adCampaignAssignments.assignedCount} + 1`,
