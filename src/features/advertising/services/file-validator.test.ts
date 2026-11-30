@@ -6,7 +6,15 @@ import {
   canonicalJsonStringify,
   escapeFormulaInjection,
 } from "./file-validator.service";
-import { FILE_UPLOAD_CONFIG } from "../constants";
+
+function hasErrorCode(err: unknown, code: string): boolean {
+  return (
+    typeof err === "object" &&
+    err !== null &&
+    "errorCode" in err &&
+    (err as { errorCode: unknown }).errorCode === code
+  );
+}
 
 describe("Phase 1.1 - File Validator Service Unit Tests", () => {
   describe("validateFileBasics", () => {
@@ -39,7 +47,7 @@ describe("Phase 1.1 - File Validator Service Unit Tests", () => {
             type: "text/csv",
           });
         },
-        (err: any) => err.errorCode === "EMPTY_FILE"
+        (err: unknown) => hasErrorCode(err, "EMPTY_FILE")
       );
     });
 
@@ -52,7 +60,7 @@ describe("Phase 1.1 - File Validator Service Unit Tests", () => {
             type: "text/csv",
           });
         },
-        (err: any) => err.errorCode === "FILE_TOO_LARGE"
+        (err: unknown) => hasErrorCode(err, "FILE_TOO_LARGE")
       );
     });
 
@@ -65,7 +73,7 @@ describe("Phase 1.1 - File Validator Service Unit Tests", () => {
             type: "application/vnd.ms-excel",
           });
         },
-        (err: any) => err.errorCode === "INVALID_EXTENSION"
+        (err: unknown) => hasErrorCode(err, "INVALID_EXTENSION")
       );
 
       assert.throws(
@@ -76,7 +84,7 @@ describe("Phase 1.1 - File Validator Service Unit Tests", () => {
             type: "application/pdf",
           });
         },
-        (err: any) => err.errorCode === "INVALID_EXTENSION"
+        (err: unknown) => hasErrorCode(err, "INVALID_EXTENSION")
       );
     });
 
@@ -89,7 +97,7 @@ describe("Phase 1.1 - File Validator Service Unit Tests", () => {
             type: "application/x-msdownload",
           });
         },
-        (err: any) => err.errorCode === "INVALID_MIME_TYPE"
+        (err: unknown) => hasErrorCode(err, "INVALID_MIME_TYPE")
       );
     });
   });
@@ -99,7 +107,7 @@ describe("Phase 1.1 - File Validator Service Unit Tests", () => {
       const fakeBuffer = Buffer.from("NOT_A_ZIP_HEADER");
       assert.throws(
         () => validateXlsxArchive(fakeBuffer),
-        (err: any) => err.errorCode === "INVALID_XLSX_SIGNATURE"
+        (err: unknown) => hasErrorCode(err, "INVALID_XLSX_SIGNATURE")
       );
     });
 
@@ -107,7 +115,7 @@ describe("Phase 1.1 - File Validator Service Unit Tests", () => {
       const tinyBuffer = Buffer.from([0x50, 0x4b]);
       assert.throws(
         () => validateXlsxArchive(tinyBuffer),
-        (err: any) => err.errorCode === "INVALID_FILE_CONTENT"
+        (err: unknown) => hasErrorCode(err, "INVALID_FILE_CONTENT")
       );
     });
   });

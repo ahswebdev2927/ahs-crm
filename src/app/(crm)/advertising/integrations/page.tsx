@@ -9,7 +9,6 @@ import {
   Megaphone,
   FileSpreadsheet,
   CheckCircle2,
-  AlertCircle,
   ExternalLink,
   ShieldCheck,
   Lock,

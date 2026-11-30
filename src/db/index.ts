@@ -23,6 +23,7 @@ if (url.startsWith("file:")) {
     try {
       await client.execute("PRAGMA journal_mode = WAL;");
       await client.execute("PRAGMA foreign_keys = ON;");
+      await client.execute("PRAGMA busy_timeout = 5000;");
     } catch (err) {
       logger.error(
         {

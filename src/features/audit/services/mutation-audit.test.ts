@@ -2,6 +2,9 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { recordAuditLog, getAuditLogs } from "./audit.service";
 import type { AuthenticatedUserPayload } from "@/features/auth/services/auth.service";
+import { db } from "@/db";
+import { users } from "@/db/schema";
+import { eq } from "drizzle-orm";
 
 describe("Phase 26 - Mutation Auditing Across CRM Modules (Component 2)", () => {
   const superAdminUser: AuthenticatedUserPayload = {
@@ -38,7 +41,12 @@ describe("Phase 26 - Mutation Auditing Across CRM Modules (Component 2)", () => 
       assert.strictEqual(logs.items.length, 1);
       assert.strictEqual(logs.items[0].entityType, "lead");
       assert.strictEqual(logs.items[0].newData?.name, "Acme Tech Pvt Ltd");
-      assert.strictEqual(logs.items[0].user?.name, "Alex Thorne");
+      const [adminRow] = await db
+        .select({ name: users.name })
+        .from(users)
+        .where(eq(users.id, superAdminUser.id));
+      assert.ok(adminRow, "Expected user-admin to exist in users table");
+      assert.strictEqual(logs.items[0].user?.name, adminRow.name);
     });
 
     it("records lead:updated with field delta", async () => {

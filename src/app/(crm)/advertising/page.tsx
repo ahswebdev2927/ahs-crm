@@ -2,7 +2,6 @@ import * as React from "react";
 import Link from "next/link";
 import { getAdvertisingOverviewMetrics } from "@/features/advertising/services/advertising-ui.service";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   Inbox,
@@ -14,7 +13,6 @@ import {
   Sliders,
   FileSpreadsheet,
   ArrowRight,
-  TrendingUp,
 } from "lucide-react";
 
 export default async function AdvertisingOverviewPage() {

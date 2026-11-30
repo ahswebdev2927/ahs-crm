@@ -33,38 +33,59 @@ import {
   RotateCw,
 } from "lucide-react";
 
+type IncomingLeadsFilter = Parameters<typeof getIncomingLeadsAction>[0];
+type IncomingLeadItem = Awaited<ReturnType<typeof getIncomingLeadsAction>>["items"][number];
+
 export default function IncomingLeadsPage() {
-  const [items, setItems] = React.useState<any[]>([]);
+  const [items, setItems] = React.useState<IncomingLeadItem[]>([]);
   const [total, setTotal] = React.useState<number>(0);
   const [page, setPage] = React.useState<number>(1);
   const [limit] = React.useState<number>(15);
   const [platform, setPlatform] = React.useState<string>("all");
   const [status, setStatus] = React.useState<string>("all");
   const [search, setSearch] = React.useState<string>("");
+  const [refreshKey, setRefreshKey] = React.useState<number>(0);
   const [isLoading, setIsLoading] = React.useState<boolean>(true);
 
-  const fetchLeads = React.useCallback(async () => {
-    setIsLoading(true);
-    try {
-      const res = await getIncomingLeadsAction({
-        page,
-        limit,
-        platform: platform !== "all" ? (platform as any) : undefined,
-        status: status !== "all" ? (status as any) : undefined,
-        search: search.trim() ? search.trim() : undefined,
-      });
-      setItems(res.items);
-      setTotal(res.pagination.total);
-    } catch (err) {
-      console.error("Failed to load incoming leads", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [page, limit, platform, status, search]);
-
   React.useEffect(() => {
-    fetchLeads();
-  }, [fetchLeads]);
+    let cancelled = false;
+    async function run() {
+      try {
+        const res = await getIncomingLeadsAction({
+          page,
+          limit,
+          platform:
+            platform !== "all"
+              ? (platform as IncomingLeadsFilter["platform"])
+              : undefined,
+          status:
+            status !== "all"
+              ? (status as IncomingLeadsFilter["status"])
+              : undefined,
+          search: search.trim() ? search.trim() : undefined,
+        });
+        if (!cancelled) {
+          setItems(res.items);
+          setTotal(res.pagination.total);
+        }
+      } catch (err) {
+        console.error("Failed to load incoming leads", err);
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [page, limit, platform, status, search, refreshKey]);
+
+  const fetchLeads = () => {
+    setIsLoading(true);
+    setRefreshKey((k) => k + 1);
+  };
 
   const handleSearchSubmit = (e: React.FormEvent) => {
     e.preventDefault();

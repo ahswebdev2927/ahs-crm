@@ -1,7 +1,6 @@
 import * as React from "react";
 import Link from "next/link";
 import { checkPermission } from "@/features/auth/services/authorization.service";
-import { PageHeader } from "@/components/shared/page-header";
 import { Megaphone, Inbox, Sliders, Share2, FileSpreadsheet } from "lucide-react";
 
 export const dynamic = "force-dynamic";

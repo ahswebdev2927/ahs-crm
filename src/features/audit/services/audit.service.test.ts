@@ -8,6 +8,9 @@ import {
 } from "./audit.service";
 import { auditQuerySchema } from "../schemas/audit.schema";
 import type { AuthenticatedUserPayload } from "@/features/auth/services/auth.service";
+import { db } from "@/db";
+import { users } from "@/db/schema";
+import { eq } from "drizzle-orm";
 
 describe("Phase 26 - Audit Core Service Layer (Component 1)", () => {
   const superAdminUser: AuthenticatedUserPayload = {
@@ -136,7 +139,12 @@ describe("Phase 26 - Audit Core Service Layer (Component 1)", () => {
       assert.deepStrictEqual(entry.oldData, { status: "draft" });
       assert.deepStrictEqual(entry.newData, { status: "published", title: "Audit Verification" });
       assert.strictEqual(entry.ipAddress, "192.168.1.100");
-      assert.strictEqual(entry.user?.name, "Alex Thorne");
+      const [adminRow] = await db
+        .select({ name: users.name })
+        .from(users)
+        .where(eq(users.id, superAdminUser.id));
+      assert.ok(adminRow, "Expected user-admin to exist in users table");
+      assert.strictEqual(entry.user?.name, adminRow.name);
     });
 
     it("should export matching records to RFC 4180 CSV with headers", async () => {

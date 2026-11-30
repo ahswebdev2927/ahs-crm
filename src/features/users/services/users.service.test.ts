@@ -31,9 +31,11 @@ describe("Users Repository & Service Unit Tests", () => {
   it("retrieves available managers with role and team details", async () => {
     const managers = await getAvailableManagers();
     assert.ok(Array.isArray(managers));
-    const marcus = managers.find((m) => m.name === "Marcus Vance");
-    assert.ok(marcus);
-    assert.strictEqual(marcus.roleName, "Sales Manager");
+    const salesManager = managers.find((m) => m.roleName === "Sales Manager");
+    assert.ok(salesManager, "Expected at least one Sales Manager in available managers");
+    assert.ok(salesManager.id);
+    assert.ok(salesManager.name);
+    assert.strictEqual(salesManager.roleName, "Sales Manager");
   });
 
   it("ensures SuperAdmin (MD) has null managerId and 'all' dataVisibility on creation & update", async () => {

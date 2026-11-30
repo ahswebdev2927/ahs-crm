@@ -25,20 +25,22 @@ import {
   CheckCircle2,
   AlertTriangle,
   Save,
-  RotateCw,
   Users,
 } from "lucide-react";
 
+type AssignmentMethod = "percentage" | "single" | "unassigned";
+
 export default function CampaignsAndRulesPage() {
-  const [campaigns, setCampaigns] = React.useState<any[]>([]);
-  const [reps, setReps] = React.useState<any[]>([]);
+  const [campaigns, setCampaigns] = React.useState<Awaited<ReturnType<typeof getCampaignsAction>>>([]);
+  const [reps, setReps] = React.useState<Awaited<ReturnType<typeof getEligibleRepsAction>>>([]);
   const [selectedCampaignId, setSelectedCampaignId] = React.useState<string>("global");
-  const [method, setMethod] = React.useState<"percentage" | "single" | "unassigned">("percentage");
+  const [method, setMethod] = React.useState<AssignmentMethod>("percentage");
   const [rules, setRules] = React.useState<
     Array<{ userId: string; allocatedPercentage: number; isActive: boolean }>
   >([]);
 
   const [isLoading, setIsLoading] = React.useState<boolean>(true);
+  const [refreshKey, setRefreshKey] = React.useState<number>(0);
   const [isSaving, setIsSaving] = React.useState<boolean>(false);
   const [statusMessage, setStatusMessage] = React.useState<{ type: "success" | "error"; text: string } | null>(null);
 
@@ -60,36 +62,46 @@ export default function CampaignsAndRulesPage() {
   }, []);
 
   // Load existing rules whenever selectedCampaignId changes
-  const loadRules = React.useCallback(async () => {
+  React.useEffect(() => {
+    let cancelled = false;
+    async function loadRules() {
+      try {
+        const campId = selectedCampaignId === "global" ? null : selectedCampaignId;
+        const existingRules = await getAssignmentRulesAction(campId);
+        if (cancelled) return;
+
+        if (existingRules.length > 0) {
+          setMethod(existingRules[0].method as AssignmentMethod);
+          setRules(
+            existingRules.map((r) => ({
+              userId: r.userId,
+              allocatedPercentage: r.allocatedPercentage,
+              isActive: r.isActive,
+            }))
+          );
+        } else {
+          setMethod("percentage");
+          setRules([]);
+        }
+      } catch (err) {
+        console.error("Failed to load rules", err);
+      } finally {
+        if (!cancelled) {
+          setIsLoading(false);
+        }
+      }
+    }
+    loadRules();
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedCampaignId, refreshKey]);
+
+  const loadRules = () => {
     setIsLoading(true);
     setStatusMessage(null);
-    try {
-      const campId = selectedCampaignId === "global" ? null : selectedCampaignId;
-      const existingRules = await getAssignmentRulesAction(campId);
-
-      if (existingRules.length > 0) {
-        setMethod(existingRules[0].method as any);
-        setRules(
-          existingRules.map((r) => ({
-            userId: r.userId,
-            allocatedPercentage: r.allocatedPercentage,
-            isActive: r.isActive,
-          }))
-        );
-      } else {
-        setMethod("percentage");
-        setRules([]);
-      }
-    } catch (err) {
-      console.error("Failed to load rules", err);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [selectedCampaignId]);
-
-  React.useEffect(() => {
-    loadRules();
-  }, [loadRules]);
+    setRefreshKey((k) => k + 1);
+  };
 
   // Add rule row
   const handleAddRep = () => {
@@ -156,10 +168,10 @@ export default function CampaignsAndRulesPage() {
         type: "success",
         text: "Assignment rules successfully saved and active!",
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       setStatusMessage({
         type: "error",
-        text: err?.message || "Failed to save assignment rules.",
+        text: err instanceof Error ? err.message : "Failed to save assignment rules.",
       });
     } finally {
       setIsSaving(false);
@@ -190,7 +202,11 @@ export default function CampaignsAndRulesPage() {
               <Select
                 value={selectedCampaignId}
                 onValueChange={(val) => {
-                  if (val) setSelectedCampaignId(val);
+                  if (val) {
+                    setIsLoading(true);
+                    setStatusMessage(null);
+                    setSelectedCampaignId(val);
+                  }
                 }}
               >
                 <SelectTrigger className="h-9 text-xs">
@@ -215,7 +231,7 @@ export default function CampaignsAndRulesPage() {
               <Select
                 value={method}
                 onValueChange={(val) => {
-                  if (val) setMethod(val as any);
+                  if (val) setMethod(val as AssignmentMethod);
                 }}
               >
                 <SelectTrigger className="h-9 text-xs">
@@ -275,7 +291,7 @@ export default function CampaignsAndRulesPage() {
 
               {rules.length === 0 ? (
                 <div className="p-6 text-center border border-dashed rounded-lg text-xs text-muted-foreground">
-                  No allocation rules configured yet. Click "Add Rep" to add salespeople to this campaign.
+                  No allocation rules configured yet. Click &quot;Add Rep&quot; to add salespeople to this campaign.
                 </div>
               ) : (
                 <div className="space-y-2.5">
