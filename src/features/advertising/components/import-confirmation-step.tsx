@@ -86,7 +86,7 @@ export function ImportConfirmationStep({
         cache: "no-store",
       });
       const json = await res.json().catch(() => null);
-      if (!res.ok || !json?.success || !json?.data) {
+      if (!res.ok || !json?.status || !json?.data) {
         return;
       }
 
@@ -140,7 +140,7 @@ export function ImportConfirmationStep({
       });
       const json = await res.json().catch(() => null);
 
-      if (!res.ok || !json?.success) {
+      if (!res.ok || !json?.status) {
         throw new Error(json?.message || "Failed to start import processing.");
       }
 
@@ -167,7 +167,7 @@ export function ImportConfirmationStep({
       });
       const json = await res.json().catch(() => null);
 
-      if (!res.ok || !json?.success) {
+      if (!res.ok || !json?.status) {
         throw new Error(json?.message || "Failed to retry failed rows.");
       }
 

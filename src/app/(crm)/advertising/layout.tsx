@@ -16,7 +16,7 @@ export default async function AdvertisingLayout({
 
   return (
     <div className="flex flex-col min-h-full space-y-6 p-4 sm:p-6 lg:p-8 max-w-7xl mx-auto w-full">
-      <div className="flex flex-col space-y-4 sm:flex-row sm:items-center sm:justify-between sm:space-y-0">
+      <div className="flex flex-col space-y-4 sm:flex-row sm:items-center sm:justify-between sm:space-y-0 shrink-0">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2.5">
             <Megaphone className="h-6 w-6 text-primary" />
@@ -29,7 +29,7 @@ export default async function AdvertisingLayout({
       </div>
 
       {/* Navigation Sub-Tabs */}
-      <nav className="flex items-center gap-1 border-b border-border/80 pb-px overflow-x-auto no-scrollbar">
+      <nav className="flex items-center gap-1 border-b border-border/80 pb-px overflow-x-auto no-scrollbar shrink-0">
         <Link
           href="/advertising"
           className="flex items-center gap-2 px-3.5 py-2 text-xs sm:text-sm font-medium rounded-t-md border-b-2 border-transparent text-muted-foreground hover:text-foreground hover:border-border transition-colors shrink-0"

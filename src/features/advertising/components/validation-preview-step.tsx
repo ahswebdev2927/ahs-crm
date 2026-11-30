@@ -217,7 +217,7 @@ export function ValidationPreviewStep({
           { signal }
         );
         const json = await res.json();
-        if (!res.ok || !json.success) {
+        if (!res.ok || !json.status) {
           throw new Error(json.message || "Failed to load validation preview.");
         }
         setPreviewData(json.data as PreviewResponseData);
@@ -246,7 +246,7 @@ export function ValidationPreviewStep({
           signal: controller.signal,
         });
         const json = await res.json();
-        if (!res.ok || !json.success) {
+        if (!res.ok || !json.status) {
           throw new Error(json.message || "Failed to validate import batch.");
         }
         if (!active) return;
@@ -280,7 +280,7 @@ export function ValidationPreviewStep({
         body: JSON.stringify({ force: true }),
       });
       const json = await res.json();
-      if (!res.ok || !json.success) {
+      if (!res.ok || !json.status) {
         throw new Error(json.message || "Failed to validate import batch.");
       }
       setIsValidating(false);
@@ -309,7 +309,7 @@ export function ValidationPreviewStep({
         }),
       });
       const json = await res.json();
-      if (!res.ok || !json.success) {
+      if (!res.ok || !json.status) {
         throw new Error(json.message || "Failed to update import rules.");
       }
       setIsLoadingPage(true);
@@ -352,7 +352,7 @@ export function ValidationPreviewStep({
     try {
       const res = await fetch(`/api/advertising/import/batches/${batchId}/rows/${rowId}`);
       const json = await res.json();
-      if (!res.ok || !json.success) {
+      if (!res.ok || !json.status) {
         throw new Error(json.message || "Failed to load row details.");
       }
       setInspectedRow(json.data as RowInspectionData);

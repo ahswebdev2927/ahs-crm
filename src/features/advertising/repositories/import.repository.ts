@@ -25,6 +25,13 @@ import type {
   RowValidationStatus,
   ValidationSummary,
 } from "../schemas/import-preview.schema";
+import type {
+  ImportBatchDetail,
+  ImportHistoryItem,
+  ImportRowInspectionFilter,
+  ImportRowInspectionItem,
+} from "../schemas/import-history.schema";
+import type { ImportProcessingProgressMetadata } from "../schemas/import-processing.schema";
 import type { AdvertisingPlatform } from "../types";
 import {
   applyColumnMappingToRow,
@@ -497,11 +504,89 @@ export async function getImportBatchById(batchId: string) {
     .get();
 }
 
+function parseJsonSafe<T>(raw: string | null | undefined): T | null {
+  if (!raw) return null;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return null;
+  }
+}
+
+function escapeLikePattern(value: string): string {
+  return value.replace(/[\\%_]/g, "\\$&");
+}
+
+function deriveBatchOutcomeCounts(input: {
+  status: string;
+  failedCount: number;
+  validationSummary: string | null;
+  progressMetadata: string | null;
+}): {
+  invalidCount: number;
+  runtimeFailedCount: number;
+  retryableFailedCount: number;
+  parsedValidationSummary: ValidationSummary | null;
+  parsedProgress: ImportProcessingProgressMetadata | null;
+} {
+  const parsedValidationSummary = parseJsonSafe<ValidationSummary>(input.validationSummary);
+  const parsedProgress = parseJsonSafe<ImportProcessingProgressMetadata>(input.progressMetadata);
+  const invalidCount = parsedValidationSummary?.invalidCount ?? 0;
+  const retryableFromProgress =
+    typeof parsedProgress?.retryableFailedCount === "number"
+      ? parsedProgress.retryableFailedCount
+      : null;
+
+  const isTerminal =
+    input.status === IMPORT_BATCH_STATUS.COMPLETED ||
+    input.status === IMPORT_BATCH_STATUS.FAILED;
+
+  const runtimeFailedCount =
+    retryableFromProgress !== null
+      ? retryableFromProgress
+      : isTerminal
+        ? Math.max(0, input.failedCount - invalidCount)
+        : 0;
+
+  return {
+    invalidCount,
+    runtimeFailedCount,
+    retryableFailedCount: retryableFromProgress ?? runtimeFailedCount,
+    parsedValidationSummary,
+    parsedProgress,
+  };
+}
+
+export interface GetImportBatchesListOptions {
+  userId: string;
+  canManageAll: boolean;
+  page?: number;
+  limit?: number;
+  status?: string;
+  search?: string;
+}
+
 /**
- * Fetches paginated batch history.
+ * Fetches paginated batch history scoped by user visibility (own batches vs all for managers).
  */
-export async function getImportBatchesList(page: number = 1, limit: number = 10) {
+export async function getImportBatchesList(options: GetImportBatchesListOptions) {
+  const page = Math.max(1, options.page ?? 1);
+  const limit = Math.min(50, Math.max(1, options.limit ?? 15));
   const offset = (page - 1) * limit;
+
+  const conditions = [];
+  if (!options.canManageAll) {
+    conditions.push(eq(adImportBatches.createdById, options.userId));
+  }
+  if (options.status) {
+    conditions.push(eq(adImportBatches.status, options.status as typeof adImportBatches.$inferSelect.status));
+  }
+  if (options.search) {
+    const pattern = `%${escapeLikePattern(options.search)}%`;
+    conditions.push(sql`${adImportBatches.fileName} LIKE ${pattern} ESCAPE '\\'`);
+  }
+
+  const whereClause = conditions.length > 0 ? and(...conditions) : undefined;
 
   const [batchList, totalCountResult] = await Promise.all([
     db
@@ -509,10 +594,13 @@ export async function getImportBatchesList(page: number = 1, limit: number = 10)
         id: adImportBatches.id,
         fileName: adImportBatches.fileName,
         fileSize: adImportBatches.fileSize,
+        selectedSheet: adImportBatches.selectedSheet,
         totalRows: adImportBatches.totalRows,
         importedCount: adImportBatches.importedCount,
         duplicateCount: adImportBatches.duplicateCount,
         failedCount: adImportBatches.failedCount,
+        validationSummary: adImportBatches.validationSummary,
+        progressMetadata: adImportBatches.progressMetadata,
         status: adImportBatches.status,
         createdById: adImportBatches.createdById,
         creatorName: users.name,
@@ -522,20 +610,297 @@ export async function getImportBatchesList(page: number = 1, limit: number = 10)
       })
       .from(adImportBatches)
       .leftJoin(users, eq(adImportBatches.createdById, users.id))
+      .where(whereClause)
       .orderBy(desc(adImportBatches.createdAt))
       .limit(limit)
       .offset(offset),
     db
-      .select({ count: adImportBatches.id })
-      .from(adImportBatches),
+      .select({ count: sql<number>`count(*)` })
+      .from(adImportBatches)
+      .where(whereClause),
   ]);
 
+  const total = Number(totalCountResult[0]?.count ?? 0);
+  const batches: ImportHistoryItem[] = batchList.map((row) => {
+    const counts = deriveBatchOutcomeCounts({
+      status: row.status,
+      failedCount: row.failedCount,
+      validationSummary: row.validationSummary,
+      progressMetadata: row.progressMetadata,
+    });
+    return {
+      id: row.id,
+      fileName: row.fileName,
+      fileSize: row.fileSize,
+      selectedSheet: row.selectedSheet,
+      totalRows: row.totalRows,
+      importedCount: row.importedCount,
+      duplicateCount: row.duplicateCount,
+      invalidCount: counts.invalidCount,
+      runtimeFailedCount: counts.runtimeFailedCount,
+      failedCount: row.failedCount,
+      status: row.status,
+      createdById: row.createdById,
+      creatorName: row.creatorName,
+      creatorEmail: row.creatorEmail,
+      createdAt: row.createdAt,
+      updatedAt: row.updatedAt,
+    };
+  });
+
   return {
-    batches: batchList,
-    total: totalCountResult.length,
+    batches,
+    total,
     page,
     limit,
-    totalPages: Math.ceil(totalCountResult.length / limit),
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+  };
+}
+
+/**
+ * Fetches full details for a single import batch with RBAC ownership verification.
+ */
+export async function getImportBatchDetail(
+  batchId: string,
+  userId: string,
+  canManageAll: boolean
+): Promise<ImportBatchDetail> {
+  const [row] = await db
+    .select({
+      id: adImportBatches.id,
+      fileName: adImportBatches.fileName,
+      fileSize: adImportBatches.fileSize,
+      selectedSheet: adImportBatches.selectedSheet,
+      headerRowNumber: adImportBatches.headerRowNumber,
+      columnMapping: adImportBatches.columnMapping,
+      importRules: adImportBatches.importRules,
+      validationSummary: adImportBatches.validationSummary,
+      validatedAt: adImportBatches.validatedAt,
+      totalRows: adImportBatches.totalRows,
+      importedCount: adImportBatches.importedCount,
+      duplicateCount: adImportBatches.duplicateCount,
+      failedCount: adImportBatches.failedCount,
+      status: adImportBatches.status,
+      progressMetadata: adImportBatches.progressMetadata,
+      createdById: adImportBatches.createdById,
+      creatorName: users.name,
+      creatorEmail: users.email,
+      createdAt: adImportBatches.createdAt,
+      updatedAt: adImportBatches.updatedAt,
+    })
+    .from(adImportBatches)
+    .leftJoin(users, eq(adImportBatches.createdById, users.id))
+    .where(eq(adImportBatches.id, batchId))
+    .limit(1);
+
+  if (!row) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+
+  assertBatchAccess(row, userId, canManageAll, "inspect");
+
+  const counts = deriveBatchOutcomeCounts({
+    status: row.status,
+    failedCount: row.failedCount,
+    validationSummary: row.validationSummary,
+    progressMetadata: row.progressMetadata,
+  });
+
+  return {
+    id: row.id,
+    fileName: row.fileName,
+    fileSize: row.fileSize,
+    selectedSheet: row.selectedSheet,
+    headerRowNumber: row.headerRowNumber,
+    columnMapping: parseJsonSafe<ColumnMappingConfig>(row.columnMapping),
+    importRules: parseJsonSafe<ImportRulesConfig>(row.importRules),
+    validationSummary: counts.parsedValidationSummary,
+    progressMetadata: counts.parsedProgress,
+    validatedAt: row.validatedAt,
+    totalRows: row.totalRows,
+    importedCount: row.importedCount,
+    duplicateCount: row.duplicateCount,
+    invalidCount: counts.invalidCount,
+    runtimeFailedCount: counts.runtimeFailedCount,
+    failedCount: row.failedCount,
+    retryableFailedCount: counts.retryableFailedCount,
+    status: row.status,
+    createdById: row.createdById,
+    creatorName: row.creatorName,
+    creatorEmail: row.creatorEmail,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
+  };
+}
+
+/**
+ * Fetches paginated, filterable row-level outcomes for an import batch.
+ */
+export async function getImportBatchRows(
+  batchId: string,
+  userId: string,
+  canManageAll: boolean,
+  options: {
+    page?: number;
+    limit?: number;
+    filter?: ImportRowInspectionFilter;
+    search?: string;
+  } = {}
+) {
+  const batch = await getImportBatchById(batchId);
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+  assertBatchAccess(batch, userId, canManageAll, "inspect");
+
+  const page = Math.max(1, options.page ?? 1);
+  const limit = Math.min(100, Math.max(1, options.limit ?? 25));
+  const offset = (page - 1) * limit;
+  const filter = options.filter ?? "all";
+
+  const conditions = [eq(adImportRows.batchId, batchId)];
+
+  if (filter === "imported") {
+    conditions.push(eq(adImportRows.status, IMPORT_ROW_STATUS.IMPORTED));
+  } else if (filter === "duplicate") {
+    conditions.push(eq(adImportRows.status, IMPORT_ROW_STATUS.DUPLICATE));
+  } else if (filter === "invalid") {
+    conditions.push(
+      or(
+        eq(adImportRows.validationStatus, "invalid"),
+        eq(adImportRows.disposition, "reject")
+      )!
+    );
+  } else if (filter === "failed") {
+    conditions.push(
+      and(
+        eq(adImportRows.status, IMPORT_ROW_STATUS.FAILED),
+        inArray(adImportRows.disposition, ["import", "flag"])
+      )!
+    );
+  }
+
+  if (options.search) {
+    const pattern = `%${escapeLikePattern(options.search)}%`;
+    conditions.push(
+      or(
+        sql`${adImportRows.rawData} LIKE ${pattern} ESCAPE '\\'`,
+        sql`${adImportRows.errorMessage} LIKE ${pattern} ESCAPE '\\'`
+      )!
+    );
+  }
+
+  const whereClause = and(...conditions);
+
+  const [rows, totalResult] = await Promise.all([
+    db
+      .select({
+        id: adImportRows.id,
+        sheetName: adImportRows.sheetName,
+        rowNumber: adImportRows.rowNumber,
+        rawData: adImportRows.rawData,
+        status: adImportRows.status,
+        validationStatus: adImportRows.validationStatus,
+        disposition: adImportRows.disposition,
+        validationErrors: adImportRows.validationErrors,
+        errorMessage: adImportRows.errorMessage,
+        crmLeadId: adImportRows.crmLeadId,
+        createdAt: adImportRows.createdAt,
+      })
+      .from(adImportRows)
+      .where(whereClause)
+      .orderBy(asc(adImportRows.sheetName), asc(adImportRows.rowNumber))
+      .limit(limit)
+      .offset(offset),
+    db
+      .select({ count: sql<number>`count(*)` })
+      .from(adImportRows)
+      .where(whereClause),
+  ]);
+
+  const total = Number(totalResult[0]?.count ?? 0);
+  const items: ImportRowInspectionItem[] = rows.map((row) => ({
+    id: row.id,
+    sheetName: row.sheetName,
+    rowNumber: row.rowNumber,
+    rawData: parseRawRowObject(row.rawData),
+    status: row.status,
+    validationStatus: row.validationStatus,
+    disposition: row.disposition,
+    validationErrors: parseJsonSafe<RowValidationIssue[]>(row.validationErrors) ?? [],
+    errorMessage: row.errorMessage,
+    crmLeadId: row.crmLeadId,
+    createdAt: row.createdAt,
+  }));
+
+  return {
+    rows: items,
+    total,
+    page,
+    limit,
+    totalPages: Math.max(1, Math.ceil(total / limit)),
+  };
+}
+
+/**
+ * Fetches all failed and invalid/rejected rows for downloadable CSV error reporting.
+ */
+export async function getImportBatchErrorRowsForExport(
+  batchId: string,
+  userId: string,
+  canManageAll: boolean
+): Promise<{
+  fileName: string;
+  rows: ImportRowInspectionItem[];
+}> {
+  const batch = await getImportBatchById(batchId);
+  if (!batch) {
+    throw new AppError("Import batch not found.", 404, "BATCH_NOT_FOUND");
+  }
+  assertBatchAccess(batch, userId, canManageAll, "export errors for");
+
+  const rows = await db
+    .select({
+      id: adImportRows.id,
+      sheetName: adImportRows.sheetName,
+      rowNumber: adImportRows.rowNumber,
+      rawData: adImportRows.rawData,
+      status: adImportRows.status,
+      validationStatus: adImportRows.validationStatus,
+      disposition: adImportRows.disposition,
+      validationErrors: adImportRows.validationErrors,
+      errorMessage: adImportRows.errorMessage,
+      crmLeadId: adImportRows.crmLeadId,
+      createdAt: adImportRows.createdAt,
+    })
+    .from(adImportRows)
+    .where(
+      and(
+        eq(adImportRows.batchId, batchId),
+        or(
+          eq(adImportRows.status, IMPORT_ROW_STATUS.FAILED),
+          eq(adImportRows.validationStatus, "invalid"),
+          eq(adImportRows.disposition, "reject")
+        )!
+      )
+    )
+    .orderBy(asc(adImportRows.sheetName), asc(adImportRows.rowNumber));
+
+  return {
+    fileName: batch.fileName,
+    rows: rows.map((row) => ({
+      id: row.id,
+      sheetName: row.sheetName,
+      rowNumber: row.rowNumber,
+      rawData: parseRawRowObject(row.rawData),
+      status: row.status,
+      validationStatus: row.validationStatus,
+      disposition: row.disposition,
+      validationErrors: parseJsonSafe<RowValidationIssue[]>(row.validationErrors) ?? [],
+      errorMessage: row.errorMessage,
+      crmLeadId: row.crmLeadId,
+      createdAt: row.createdAt,
+    })),
   };
 }
 

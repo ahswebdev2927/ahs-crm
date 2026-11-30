@@ -1,0 +1,16 @@
+Full Name,Phone,Email,Company,City,State,Requirements,Priority,Campaign Name,External Lead ID
+Rameshwar Rao,9849012345,rameshwar@raoconstructions.in,Rao Constructions,Visakhapatnam,Andhra Pradesh,Site CCTV setup,high,,EXT-MIX-001
+Priya Sharma,9876500002,priya.sharma@techcorp.in,TechCorp India,Bengaluru,Karnataka,Office access control,medium,,EXT-MIX-002
+Amitabh Ghosh,+919830000003,amitabh@ghoshtraders.in,Ghosh Traders,Kolkata,West Bengal,Warehouse surveillance,low,,EXT-MIX-003
+Nandini Menon,9845000004,nandini@menondesigns.in,Menon Designs,Mysuru,Karnataka,Studio intercom,critical,,EXT-MIX-004
+Suresh Raina,9810000005,suresh@rainasports.in,Raina Sports,Meerut,Uttar Pradesh,Store cameras,urgent,,EXT-MIX-005
+Tarun Khanna,9810000006,tarun@khannabakery.in,Khanna Bakery,Ludhiana,Punjab,POS & cameras,medium,Unmatched_Diwali_Campaign_2026,EXT-MIX-006
+Rameshwar Dup Phone,+91 98490 12345,rameshwar.dup@example.in,Rao Alt,Visakhapatnam,Andhra Pradesh,Duplicate phone of row 1,medium,,EXT-MIX-007
+Priya Dup Email,9876500008,PRIYA.SHARMA@TECHCORP.IN,TechCorp Alt,Bengaluru,Karnataka,Duplicate email of row 2,low,,EXT-MIX-008
+Amitabh Dup ExtId,9830000009,amitabh.alt@ghoshtraders.in,Ghosh Alt,Kolkata,West Bengal,Duplicate externalLeadId of row 3,high,,EXT-MIX-003
+,9811000010,noname@example.in,NoName Co,Delhi,Delhi,Missing name,medium,,EXT-MIX-010
+A,9811000011,shortname@example.in,ShortName Co,Delhi,Delhi,1-char name,low,,EXT-MIX-011
+Missing Phone Lead,,missingphone@example.in,NoPhone Co,Mumbai,Maharashtra,Missing phone,high,,EXT-MIX-012
+Invalid Phone Lead,12345,badphone@example.in,BadPhone Co,Pune,Maharashtra,Invalid phone,medium,,EXT-MIX-013
+Invalid Email Lead,9820000014,not-an-email,BadEmail Co,Chennai,Tamil Nadu,Invalid email,low,,EXT-MIX-014
+,999,bad@@email,MultiError Co,Jaipur,Rajasthan,Multiple validation errors,medium,,EXT-MIX-015

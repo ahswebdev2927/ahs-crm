@@ -37,7 +37,7 @@ export async function inspectSpreadsheetFile(file: File, signal?: AbortSignal): 
   });
 
   const json = await res.json();
-  if (!res.ok || !json.success || !json.data) {
+  if (!res.ok || !json.status || !json.data) {
     throw new Error(json.message || "Failed to inspect spreadsheet.");
   }
 
@@ -82,7 +82,7 @@ export async function uploadAndStageSpreadsheetFile(
       });
       if (!res.ok) return;
       const json = await res.json();
-      if (json.success && json.data) {
+      if (json.status && json.data) {
         const { status, stage, currentChunk, totalChunks, stagedRows } = json.data;
         if (stage) callbacks.onStageChange?.(stage);
         if (totalChunks > 0) {
@@ -133,7 +133,7 @@ export async function uploadAndStageSpreadsheetFile(
         if (xhr.status >= 200 && xhr.status < 300) {
           try {
             const response = JSON.parse(xhr.responseText);
-            if (response.success && response.data) {
+            if (response.status && response.data) {
               callbacks.onStageChange?.("Upload completed!");
               callbacks.onUploadPercent?.(100);
               resolve(response.data as UploadSuccessData);

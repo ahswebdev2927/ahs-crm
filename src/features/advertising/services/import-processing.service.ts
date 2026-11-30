@@ -229,7 +229,8 @@ export async function retryFailedImportRows(
   batchId: string,
   userId: string,
   canManageAll: boolean,
-  rowIds?: string[]
+  rowIds?: string[],
+  runInBackground: boolean = true
 ) {
   const batch = await getImportBatchById(batchId);
   if (!batch) {
@@ -312,15 +313,17 @@ export async function retryFailedImportRows(
     },
   }).catch(() => {});
 
-  setImmediate(() => {
-    void runImportBatchProcessing(batchId, userId, {
-      mode: "retry",
-      rowIds: candidateIds,
-      workerId,
-    }).catch((err) => {
-      logger.error({ err, batchId, workerId }, "Unhandled error in background retry worker");
+  if (runInBackground) {
+    setImmediate(() => {
+      void runImportBatchProcessing(batchId, userId, {
+        mode: "retry",
+        rowIds: candidateIds,
+        workerId,
+      }).catch((err) => {
+        logger.error({ err, batchId, workerId }, "Unhandled error in background retry worker");
+      });
     });
-  });
+  }
 
   return {
     batchId: locked.id,

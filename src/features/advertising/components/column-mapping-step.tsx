@@ -78,7 +78,7 @@ export function ColumnMappingStep({
       method: "GET",
     });
     const json = await res.json();
-    if (!res.ok || !json.success) {
+    if (!res.ok || !json.status) {
       throw new Error(json.message || "Failed to load column mapping context.");
     }
     return json.data as MappingContextResponse;
@@ -185,7 +185,7 @@ export function ColumnMappingStep({
         body: JSON.stringify(payload),
       });
       const json = await res.json();
-      if (!res.ok || !json.success) {
+      if (!res.ok || !json.status) {
         throw new Error(json.message || "Failed to save column mapping.");
       }
       onMappingSaved(payload);

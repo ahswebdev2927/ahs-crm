@@ -5,10 +5,10 @@ import { ADVERTISING_PERMISSIONS, IMPORT_BATCH_STATUS } from "../constants";
 import {
   getActiveImportSession,
   cancelImportBatch,
-  getImportBatchesList,
   getImportBatchById,
 } from "../repositories/import.repository";
 import { ensureImportBatchProcessingResumed } from "../services/import-processing.service";
+import { listImportHistory } from "../services/import-history.service";
 import { AppError } from "@/lib/errors/AppError";
 
 /**
@@ -38,13 +38,18 @@ export async function cancelImportBatchAction(batchId: string) {
 /**
  * Retrieves paginated list of previous import batches for the history view.
  */
-export async function getImportBatchesAction(page: number = 1, limit: number = 10) {
-  await checkAnyPermission([
+export async function getImportBatchesAction(
+  page: number = 1,
+  limit: number = 10,
+  status?: string,
+  search?: string
+) {
+  const user = await checkAnyPermission([
     ADVERTISING_PERMISSIONS.IMPORT,
     ADVERTISING_PERMISSIONS.MANAGE,
   ]);
 
-  return await getImportBatchesList(page, limit);
+  return await listImportHistory(user, { page, limit, status, search });
 }
 
 /**
