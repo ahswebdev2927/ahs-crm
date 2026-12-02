@@ -9,6 +9,7 @@ import {
   roles,
 } from "@/db/schema";
 import type { IncomingLeadQueryInput } from "../schemas/advertising.schema";
+import { metaConnectionMetadataSchema } from "../schemas/meta-oauth.schema";
 
 export interface AdvertisingOverviewMetrics {
   totalIncoming: number;
@@ -201,17 +202,21 @@ export async function getEligibleSalesReps() {
 }
 
 /**
- * Retrieves connected platforms status.
+ * Retrieves connected platforms status with safe, non-secret metadata.
+ * Never selects or returns accessToken or refreshToken.
  */
 export async function getPlatformConnectionsList() {
-  return await db
+  const rows = await db
     .select({
       id: adPlatformConnections.id,
       platform: adPlatformConnections.platform,
+      ownershipType: adPlatformConnections.ownershipType,
+      customerId: adPlatformConnections.customerId,
       name: adPlatformConnections.name,
       status: adPlatformConnections.status,
       tokenExpiresAt: adPlatformConnections.tokenExpiresAt,
       errorMessage: adPlatformConnections.errorMessage,
+      metadata: adPlatformConnections.metadata,
       createdAt: adPlatformConnections.createdAt,
       updatedAt: adPlatformConnections.updatedAt,
       connectedByName: users.name,
@@ -219,4 +224,32 @@ export async function getPlatformConnectionsList() {
     .from(adPlatformConnections)
     .leftJoin(users, eq(adPlatformConnections.connectedById, users.id))
     .orderBy(adPlatformConnections.platform);
+
+  return rows.map(({ metadata: rawMetadata, ...rest }) => {
+    let safeMeta: {
+      metaUserName: string;
+      grantedScopes: string[];
+      dataAccessExpiresAt: number | null;
+    } | null = null;
+
+    if (rawMetadata) {
+      try {
+        const parsed = metaConnectionMetadataSchema.safeParse(JSON.parse(rawMetadata));
+        if (parsed.success) {
+          safeMeta = {
+            metaUserName: parsed.data.metaUserName,
+            grantedScopes: parsed.data.grantedScopes,
+            dataAccessExpiresAt: parsed.data.dataAccessExpiresAt,
+          };
+        }
+      } catch {
+        safeMeta = null;
+      }
+    }
+
+    return {
+      ...rest,
+      meta: safeMeta,
+    };
+  });
 }
