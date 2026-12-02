@@ -162,6 +162,13 @@
       "when": 1795852829626,
       "tag": "0022_nosy_echo",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "6",
+      "when": 1796207148840,
+      "tag": "0023_dear_karma",
+      "breakpoints": true
     }
   ]
 }

@@ -1,7 +1,8 @@
 import { sql, relations } from "drizzle-orm";
-import { sqliteTable, text, integer, index, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, index, uniqueIndex, check } from "drizzle-orm/sqlite-core";
 import { users } from "./users";
 import { leads } from "./leads";
+import { customers } from "./customers";
 
 /**
  * 1. Ad Platform Connections
@@ -12,11 +13,15 @@ export const adPlatformConnections = sqliteTable(
   {
     id: text("id").primaryKey(), // UUID
     platform: text("platform", { enum: ["meta", "google"] }).notNull(),
+    ownershipType: text("ownership_type", { enum: ["ahs", "client"] })
+      .notNull()
+      .default("ahs"),
+    customerId: text("customer_id").references(() => customers.id, { onDelete: "cascade" }),
     name: text("name").notNull(),
     status: text("status", { enum: ["connected", "disconnected", "expired", "error"] })
       .notNull()
       .default("connected"),
-    accessToken: text("access_token").notNull(), // Encrypted at rest
+    accessToken: text("access_token"), // Encrypted at rest; NULL when disconnected
     refreshToken: text("refresh_token"), // Encrypted at rest
     tokenExpiresAt: integer("token_expires_at", { mode: "timestamp_ms" }),
     errorMessage: text("error_message"),
@@ -33,8 +38,19 @@ export const adPlatformConnections = sqliteTable(
   },
   (t) => [
     index("ad_platform_connections_platform_idx").on(t.platform),
+    index("ad_platform_connections_customer_id_idx").on(t.customerId),
     index("ad_platform_connections_status_idx").on(t.status),
     index("ad_platform_connections_connected_by_idx").on(t.connectedById),
+    uniqueIndex("ad_platform_connections_ahs_meta_uidx")
+      .on(t.platform)
+      .where(sql`${t.platform} = 'meta' AND ${t.ownershipType} = 'ahs' AND ${t.customerId} IS NULL`),
+    uniqueIndex("ad_platform_connections_client_meta_uidx")
+      .on(t.customerId, t.platform)
+      .where(sql`${t.platform} = 'meta' AND ${t.ownershipType} = 'client' AND ${t.customerId} IS NOT NULL`),
+    check(
+      "ad_platform_connections_ownership_chk",
+      sql`(${t.ownershipType} = 'ahs' AND ${t.customerId} IS NULL) OR (${t.ownershipType} = 'client' AND ${t.customerId} IS NOT NULL)`
+    ),
   ]
 );
 
@@ -409,6 +425,10 @@ export const adPlatformConnectionsRelations = relations(adPlatformConnections, (
   connectedBy: one(users, {
     fields: [adPlatformConnections.connectedById],
     references: [users.id],
+  }),
+  customer: one(customers, {
+    fields: [adPlatformConnections.customerId],
+    references: [customers.id],
   }),
   accounts: many(adPlatformAccounts),
 }));
