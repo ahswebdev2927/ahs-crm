@@ -13,16 +13,62 @@ type RouteHandler = (
   context: RouteHandlerContext
 ) => Promise<NextResponse> | NextResponse;
 
+const SENSITIVE_QUERY_PARAMS = new Set([
+  "code",
+  "state",
+  "access_token",
+  "refresh_token",
+  "token",
+  "id_token",
+  "client_secret",
+  "fb_exchange_token",
+  "appsecret_proof",
+  "hub.verify_token",
+  "verify_token",
+  "secret",
+  "password",
+  "api_key",
+  "apikey",
+  "auth",
+]);
+
+/**
+ * Redacts sensitive OAuth and credential query parameters from URLs before logging.
+ */
+export function sanitizeUrlForLog(rawUrl: string): string {
+  try {
+    const hasScheme = /^https?:\/\//i.test(rawUrl);
+    const parsed = new URL(rawUrl, "http://localhost");
+
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (SENSITIVE_QUERY_PARAMS.has(key.toLowerCase())) {
+        parsed.searchParams.set(key, "REDACTED");
+      }
+    }
+
+    const search = parsed.searchParams.toString();
+    const querySuffix = search ? `?${search}` : "";
+    return hasScheme
+      ? `${parsed.origin}${parsed.pathname}${querySuffix}`
+      : `${parsed.pathname}${querySuffix}`;
+  } catch {
+    const basePath = rawUrl.split("?")[0] ?? rawUrl;
+    return rawUrl.includes("?") ? `${basePath}?REDACTED` : basePath;
+  }
+}
+
 export function withErrorHandling(handler: RouteHandler): RouteHandler {
   return async (request: NextRequest, context: RouteHandlerContext) => {
     const startTime = performance.now();
+    const safeUrl = sanitizeUrlForLog(request.url);
+
     logger.debug(
       {
         event: "API_REQUEST_START",
         method: request.method,
-        url: request.url,
+        url: safeUrl,
       },
-      `API request started: ${request.method} ${request.url}`
+      `API request started: ${request.method} ${safeUrl}`
     );
 
     try {
@@ -34,22 +80,22 @@ export function withErrorHandling(handler: RouteHandler): RouteHandler {
           {
             event: "SLOW_API_REQUEST",
             method: request.method,
-            url: request.url,
+            url: safeUrl,
             statusCode: response.status,
             durationMs,
           },
-          `Slow API request: ${request.method} ${request.url} took ${durationMs}ms (status: ${response.status})`
+          `Slow API request: ${request.method} ${safeUrl} took ${durationMs}ms (status: ${response.status})`
         );
       } else {
         logger.debug(
           {
             event: "API_REQUEST_END",
             method: request.method,
-            url: request.url,
+            url: safeUrl,
             statusCode: response.status,
             durationMs,
           },
-          `API request completed: ${request.method} ${request.url} (${response.status}) in ${durationMs}ms`
+          `API request completed: ${request.method} ${safeUrl} (${response.status}) in ${durationMs}ms`
         );
       }
 
@@ -63,7 +109,7 @@ export function withErrorHandling(handler: RouteHandler): RouteHandler {
               event: "APP_ERROR_SERVER",
               statusCode: error.statusCode,
               errorCode: error.errorCode,
-              url: request.url,
+              url: safeUrl,
               method: request.method,
               stack: error.stack,
             },
@@ -75,7 +121,7 @@ export function withErrorHandling(handler: RouteHandler): RouteHandler {
               event: "APP_ERROR_CLIENT",
               statusCode: error.statusCode,
               errorCode: error.errorCode,
-              url: request.url,
+              url: safeUrl,
               method: request.method,
             },
             `Client AppError (${error.statusCode}): ${error.message}`
@@ -105,11 +151,11 @@ export function withErrorHandling(handler: RouteHandler): RouteHandler {
         logger.warn(
           {
             event: "VALIDATION_FAILURE",
-            url: request.url,
+            url: safeUrl,
             method: request.method,
             errors: fieldErrors,
           },
-          `Validation failed for ${request.method} ${request.url}`
+          `Validation failed for ${request.method} ${safeUrl}`
         );
 
         return errorResponse({
@@ -135,13 +181,13 @@ export function withErrorHandling(handler: RouteHandler): RouteHandler {
       logger.error(
         {
           event: "UNEXPECTED_EXCEPTION",
-          url: request.url,
+          url: safeUrl,
           method: request.method,
           errorMessage: errMessage,
           errorCause: errCause,
           stack: errStack,
         },
-        `Unexpected exception handling ${request.method} ${request.url}: ${errMessage}${
+        `Unexpected exception handling ${request.method} ${safeUrl}: ${errMessage}${
           errCause ? ` | Cause: ${errCause}` : ""
         }`
       );

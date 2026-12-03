@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandling } from "@/lib/api/withErrorHandling";
+import { createSafeRelativeRedirect } from "@/lib/api/response";
 import { AppError } from "@/lib/errors/AppError";
 import { logger } from "@/lib/logger";
 import { checkPermission } from "@/features/auth/services/authorization.service";
@@ -10,8 +11,8 @@ import {
 } from "@/features/advertising/constants/meta.constants";
 import { completeMetaOAuthCallback } from "@/features/advertising/services/meta-oauth.service";
 
-function buildRedirectWithClearedCookie(request: NextRequest, targetPath: string): NextResponse {
-  const response = NextResponse.redirect(new URL(targetPath, request.url));
+function buildRedirectWithClearedCookie(targetPath: string): NextResponse {
+  const response = createSafeRelativeRedirect(targetPath);
   const isSecure =
     process.env.NODE_ENV === "production" || process.env.APP_ENV === "production";
 
@@ -47,12 +48,11 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
       ownershipScope: { ownershipType: "ahs", customerId: null },
     });
 
-    return buildRedirectWithClearedCookie(request, "/advertising/integrations?meta=connected");
+    return buildRedirectWithClearedCookie("/advertising/integrations?meta=connected");
   } catch (error) {
     if (error instanceof AppError) {
       const safeReason = encodeURIComponent(error.errorCode ?? "META_CALLBACK_ERROR");
       return buildRedirectWithClearedCookie(
-        request,
         `/advertising/integrations?meta=error&reason=${safeReason}`
       );
     }
@@ -67,7 +67,6 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     );
 
     return buildRedirectWithClearedCookie(
-      request,
       "/advertising/integrations?meta=error&reason=META_CALLBACK_FAILED"
     );
   }

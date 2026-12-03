@@ -1,5 +1,30 @@
 import { NextResponse } from "next/server";
+import { AppError } from "../errors/AppError";
 import { ApiSuccessResponse, ApiErrorResponse } from "./types";
+
+/**
+ * Creates a safe relative Location redirect for validated internal paths.
+ * Never derives redirect origins from Host or X-Forwarded-* headers.
+ */
+export function createSafeRelativeRedirect(
+  targetPath: string,
+  status: 302 | 303 | 307 | 308 = 307
+): NextResponse {
+  if (
+    !targetPath ||
+    !targetPath.startsWith("/") ||
+    targetPath.startsWith("//") ||
+    targetPath.startsWith("/\\") ||
+    /[\r\n]/.test(targetPath)
+  ) {
+    throw new AppError("Invalid internal redirect destination.", 400, "INVALID_REDIRECT_PATH");
+  }
+
+  return new NextResponse(null, {
+    status,
+    headers: { Location: targetPath },
+  });
+}
 
 export function successResponse<T>({
   statusCode = 200,
