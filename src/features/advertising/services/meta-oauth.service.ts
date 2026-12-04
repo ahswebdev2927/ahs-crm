@@ -10,10 +10,15 @@ import { decryptSecret, encryptSecret } from "../utils/encryption";
 import {
   META_CONFIGURED_SCOPES,
   META_GRAPH_API_BASE_URL,
-  META_GRAPH_API_TIMEOUT_MS,
   META_OAUTH_DIALOG_BASE_URL,
   META_OAUTH_STATE_TTL_SECONDS,
 } from "../constants/meta.constants";
+import {
+  buildAppSecretProof,
+  fetchMetaGraphJson,
+} from "../providers/meta/meta-graph.client";
+
+export { buildAppSecretProof };
 import {
   metaConnectionMetadataSchema,
   metaDebugTokenResponseSchema,
@@ -82,13 +87,6 @@ export function getMetaOAuthConfig(): MetaEnvConfig {
   }
 
   return parsed.data;
-}
-
-/**
- * Computes HMAC-SHA256 appsecret_proof for server-side Graph API requests.
- */
-export function buildAppSecretProof(accessToken: string, appSecret: string): string {
-  return crypto.createHmac("sha256", appSecret).update(accessToken, "utf8").digest("hex");
 }
 
 /**
@@ -223,87 +221,6 @@ export async function validateAndConsumeMetaOAuthState(input: {
   }
 }
 
-async function fetchGraphApiJson<T>(
-  url: string,
-  schema: z.ZodType<T>,
-  options: { allowRetry: boolean; operation: string }
-): Promise<T> {
-  const maxAttempts = options.allowRetry ? 2 : 1;
-  let lastError: unknown;
-
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    try {
-      const response = await fetch(url, {
-        method: "GET",
-        signal: AbortSignal.timeout(META_GRAPH_API_TIMEOUT_MS),
-        headers: { Accept: "application/json" },
-      });
-
-      const body = (await response.json().catch(() => null)) as
-        | { error?: { message?: string; code?: number; type?: string } }
-        | null;
-
-      if (!response.ok) {
-        const metaMsg = body?.error?.message ?? `HTTP ${response.status}`;
-        const metaCode = body?.error?.code;
-
-        if (response.status >= 500 && attempt < maxAttempts) {
-          continue;
-        }
-
-        logger.warn(
-          {
-            event: "META_GRAPH_API_ERROR",
-            operation: options.operation,
-            status: response.status,
-            metaCode,
-          },
-          `Meta Graph API error during ${options.operation}: ${metaMsg}`
-        );
-
-        throw new AppError(
-          `Meta API request failed during ${options.operation}.`,
-          502,
-          "META_GRAPH_API_ERROR"
-        );
-      }
-
-      const validated = schema.safeParse(body);
-      if (!validated.success) {
-        throw new AppError(
-          `Unexpected response structure from Meta during ${options.operation}.`,
-          502,
-          "META_GRAPH_API_INVALID_RESPONSE"
-        );
-      }
-
-      return validated.data;
-    } catch (error) {
-      if (error instanceof AppError) {
-        throw error;
-      }
-      lastError = error;
-      if (attempt < maxAttempts) {
-        continue;
-      }
-    }
-  }
-
-  logger.error(
-    {
-      event: "META_GRAPH_API_NETWORK_ERROR",
-      operation: options.operation,
-      errorName: lastError instanceof Error ? lastError.name : "UnknownError",
-    },
-    `Network/timeout error communicating with Meta during ${options.operation}`
-  );
-  throw new AppError(
-    `Unable to reach Meta API during ${options.operation}. Please try again.`,
-    504,
-    "META_GRAPH_API_TIMEOUT"
-  );
-}
-
 /**
  * Two-step Meta OAuth token exchange:
  * 1) Authorization code -> short-lived User Access Token (never retried blindly)
@@ -318,7 +235,7 @@ export async function exchangeCodeForLongLivedToken(code: string, config: MetaEn
   });
 
   const shortLivedUrl = `${META_GRAPH_API_BASE_URL}/${config.META_GRAPH_API_VERSION}/oauth/access_token?${shortLivedParams.toString()}`;
-  const shortLived = await fetchGraphApiJson(shortLivedUrl, metaTokenExchangeResponseSchema, {
+  const shortLived = await fetchMetaGraphJson(shortLivedUrl, metaTokenExchangeResponseSchema, {
     allowRetry: false,
     operation: "code_exchange",
   });
@@ -331,7 +248,7 @@ export async function exchangeCodeForLongLivedToken(code: string, config: MetaEn
   });
 
   const longLivedUrl = `${META_GRAPH_API_BASE_URL}/${config.META_GRAPH_API_VERSION}/oauth/access_token?${longLivedParams.toString()}`;
-  return await fetchGraphApiJson(longLivedUrl, metaTokenExchangeResponseSchema, {
+  return await fetchMetaGraphJson(longLivedUrl, metaTokenExchangeResponseSchema, {
     allowRetry: false,
     operation: "long_lived_token_exchange",
   });
@@ -349,7 +266,7 @@ export async function inspectMetaToken(accessToken: string, config: MetaEnvConfi
   });
 
   const debugUrl = `${META_GRAPH_API_BASE_URL}/${config.META_GRAPH_API_VERSION}/debug_token?${debugParams.toString()}`;
-  const debugRes = await fetchGraphApiJson(debugUrl, metaDebugTokenResponseSchema, {
+  const debugRes = await fetchMetaGraphJson(debugUrl, metaDebugTokenResponseSchema, {
     allowRetry: true,
     operation: "debug_token",
   });
@@ -374,7 +291,7 @@ export async function inspectMetaToken(accessToken: string, config: MetaEnvConfi
     appsecret_proof: buildAppSecretProof(accessToken, config.META_APP_SECRET),
   });
   const profileUrl = `${META_GRAPH_API_BASE_URL}/${config.META_GRAPH_API_VERSION}/me?${profileParams.toString()}`;
-  const profile = await fetchGraphApiJson(profileUrl, metaUserProfileSchema, {
+  const profile = await fetchMetaGraphJson(profileUrl, metaUserProfileSchema, {
     allowRetry: true,
     operation: "user_profile",
   });

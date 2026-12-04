@@ -1,6 +1,6 @@
 /**
  * Meta OAuth & Graph API constants for AHS CRM.
- * Scoped to Phase 2.2 OAuth and secure connection management.
+ * Covers Phase 2.2 OAuth and Phase 2.3 Asset Discovery.
  */
 
 export const META_OAUTH_STATE_COOKIE = "meta_oauth_state";
@@ -11,6 +11,52 @@ export const META_DEFAULT_GRAPH_API_VERSION = "v27.0";
 
 export const META_OAUTH_DIALOG_BASE_URL = "https://www.facebook.com";
 export const META_GRAPH_API_BASE_URL = "https://graph.facebook.com";
+
+/**
+ * Phase 2.3 Discovery pagination & rate-limiting bounds.
+ */
+export const META_DISCOVERY_PAGE_LIMIT = 100;
+export const META_DISCOVERY_MAX_PAGES = 10;
+
+export const META_DISCOVERY_RATE_LIMIT = {
+  KEY: "meta_assets_discovery",
+  LIMIT: 20,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const META_SAVE_ASSETS_RATE_LIMIT = {
+  KEY: "meta_assets_save",
+  LIMIT: 15,
+  WINDOW_MS: 60_000,
+} as const;
+
+/**
+ * Page tasks & scopes for separated General Readiness vs. Lead Ads Eligibility.
+ */
+export const META_PAGE_GENERAL_TASKS = ["MANAGE", "ADVERTISE"] as const;
+export const META_PAGE_LEAD_ADS_REQUIRED_TASKS = ["MANAGE", "ADVERTISE"] as const;
+export const META_PAGE_LEAD_ADS_REQUIRED_SCOPES = [
+  "leads_retrieval",
+  "pages_manage_ads",
+  "pages_manage_metadata",
+  "pages_read_engagement",
+  "pages_show_list",
+] as const;
+
+export const META_ACTIVE_AD_ACCOUNT_STATUS = 1;
+
+export const META_AD_ACCOUNT_STATUS_LABELS: Record<number, string> = {
+  1: "Active",
+  2: "Disabled",
+  3: "Unsettled",
+  7: "Pending Risk Review",
+  8: "Pending Settlement",
+  9: "In Grace Period",
+  100: "Pending Closure",
+  101: "Closed",
+  201: "Any Active",
+  202: "Any Closed",
+};
 
 /**
  * Six permissions configured in the Meta Login for Business configuration

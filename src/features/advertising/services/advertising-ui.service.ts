@@ -10,6 +10,7 @@ import {
 } from "@/db/schema";
 import type { IncomingLeadQueryInput } from "../schemas/advertising.schema";
 import { metaConnectionMetadataSchema } from "../schemas/meta-oauth.schema";
+import { findConnectedMetaAssetsSummary } from "../repositories/meta-asset.repository";
 
 export interface AdvertisingOverviewMetrics {
   totalIncoming: number;
@@ -225,6 +226,11 @@ export async function getPlatformConnectionsList() {
     .leftJoin(users, eq(adPlatformConnections.connectedById, users.id))
     .orderBy(adPlatformConnections.platform);
 
+  const ahsMetaSummary = await findConnectedMetaAssetsSummary({
+    ownershipType: "ahs",
+    customerId: null,
+  });
+
   return rows.map(({ metadata: rawMetadata, ...rest }) => {
     let safeMeta: {
       metaUserName: string;
@@ -247,9 +253,15 @@ export async function getPlatformConnectionsList() {
       }
     }
 
+    const connectedAssets =
+      rest.platform === "meta" && rest.ownershipType === "ahs" && rest.status === "connected"
+        ? ahsMetaSummary
+        : null;
+
     return {
       ...rest,
       meta: safeMeta,
+      connectedAssets,
     };
   });
 }

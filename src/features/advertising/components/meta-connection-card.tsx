@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +21,7 @@ import {
   ExternalLink,
   Megaphone,
   RefreshCw,
+  Settings2,
   Unlink,
   XCircle,
 } from "lucide-react";
@@ -35,6 +37,11 @@ export interface MetaConnectionCardData {
     metaUserName: string;
     grantedScopes: string[];
     dataAccessExpiresAt: number | null;
+  } | null;
+  connectedAssets: {
+    businesses: Array<{ id: string; name: string }>;
+    pages: Array<{ id: string; externalAccountId: string; name: string }>;
+    adAccounts: Array<{ id: string; externalAccountId: string; name: string; currency: string }>;
   } | null;
 }
 
@@ -205,8 +212,52 @@ export function MetaConnectionCard({
             )}
           </div>
 
+          {isConnected && connection?.connectedAssets && (
+            <div className="p-3 rounded-lg border border-border/60 bg-background/60 space-y-2 text-xs">
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Businesses:</span>
+                <span className="font-medium text-right">
+                  {connection.connectedAssets.businesses.length > 0
+                    ? connection.connectedAssets.businesses.map((b) => b.name).join(", ")
+                    : "Direct / Unassigned"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Facebook Pages:</span>
+                <span className="font-medium text-right">
+                  {connection.connectedAssets.pages.length > 0
+                    ? `${connection.connectedAssets.pages.length} connected`
+                    : "None selected"}
+                </span>
+              </div>
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Ad Accounts:</span>
+                <span className="font-medium text-right">
+                  {connection.connectedAssets.adAccounts.length > 0
+                    ? `${connection.connectedAssets.adAccounts.length} connected`
+                    : "None selected"}
+                </span>
+              </div>
+            </div>
+          )}
+
           {canManage ? (
-            <div className="flex items-center gap-2">
+            <div className="space-y-2">
+              {isConnected && (
+                <Link href="/advertising/integrations/meta" className="block">
+                  <Button
+                    type="button"
+                    variant="default"
+                    size="sm"
+                    className="w-full text-xs justify-between"
+                  >
+                    <span>Manage Connected Assets</span>
+                    <Settings2 className="h-3.5 w-3.5" />
+                  </Button>
+                </Link>
+              )}
+
+              <div className="flex items-center gap-2">
               <a href="/api/integrations/meta/connect" className="flex-1">
                 <Button
                   variant={isConnected ? "outline" : "default"}
@@ -243,6 +294,7 @@ export function MetaConnectionCard({
                   <Unlink className="h-3.5 w-3.5" />
                 </Button>
               )}
+              </div>
             </div>
           ) : (
             <p className="text-[11px] text-muted-foreground">

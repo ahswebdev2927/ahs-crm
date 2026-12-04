@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { and, eq, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
-import { adPlatformConnections, oauthStates } from "@/db/schema";
+import { adPlatformAccounts, adPlatformConnections, oauthStates } from "@/db/schema";
 import {
   metaOwnershipScopeSchema,
   type MetaOwnershipScope,
@@ -247,12 +247,14 @@ export async function upsertMetaConnection(input: UpsertMetaConnectionInput) {
 }
 
 /**
- * Disconnects the scoped Meta connection and clears stored credentials inside a transaction.
+ * Disconnects the scoped Meta connection and clears stored credentials
+ * (including linked Page Access Tokens) inside a single transaction.
  */
 export async function disconnectMetaConnection(ownershipScope: MetaOwnershipScope) {
   const whereClause = buildConnectionOwnershipWhere(ownershipScope);
 
   return await db.transaction(async (tx) => {
+    const now = new Date();
     const [updated] = await tx
       .update(adPlatformConnections)
       .set({
@@ -261,10 +263,21 @@ export async function disconnectMetaConnection(ownershipScope: MetaOwnershipScop
         refreshToken: null,
         tokenExpiresAt: null,
         errorMessage: null,
-        updatedAt: new Date(),
+        updatedAt: now,
       })
       .where(whereClause)
       .returning();
+
+    if (updated) {
+      await tx
+        .update(adPlatformAccounts)
+        .set({
+          status: "disconnected",
+          accessToken: null,
+          updatedAt: now,
+        })
+        .where(eq(adPlatformAccounts.connectionId, updated.id));
+    }
 
     return updated ?? null;
   });

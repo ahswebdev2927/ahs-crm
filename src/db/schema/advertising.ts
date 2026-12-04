@@ -56,7 +56,7 @@ export const adPlatformConnections = sqliteTable(
 
 /**
  * 2. Ad Platform Accounts
- * Connected Meta Ad Accounts / Google Ads Customer Accounts.
+ * Connected Meta assets (Ad Accounts, Facebook Pages) and Google Ads Customer Accounts.
  */
 export const adPlatformAccounts = sqliteTable(
   "ad_platform_accounts",
@@ -66,11 +66,18 @@ export const adPlatformAccounts = sqliteTable(
       .notNull()
       .references(() => adPlatformConnections.id, { onDelete: "cascade" }),
     platform: text("platform", { enum: ["meta", "google"] }).notNull(),
+    assetType: text("asset_type", { enum: ["ad_account", "page"] })
+      .notNull()
+      .default("ad_account"),
     externalAccountId: text("external_account_id").notNull(),
+    externalBusinessId: text("external_business_id"),
+    businessName: text("business_name"),
     name: text("name").notNull(),
     currency: text("currency").notNull().default("INR"),
     timezone: text("timezone").notNull().default("Asia/Kolkata"),
     status: text("status").notNull().default("active"),
+    accessToken: text("access_token"), // Encrypted at rest (e.g. Meta Page Access Token); NULL when disconnected or not applicable
+    metadata: text("metadata"), // JSON stringified asset metadata & readiness state
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(strftime('%s', 'now') * 1000)`),
@@ -82,6 +89,12 @@ export const adPlatformAccounts = sqliteTable(
     index("ad_platform_accounts_connection_id_idx").on(t.connectionId),
     index("ad_platform_accounts_external_id_idx").on(t.platform, t.externalAccountId),
     index("ad_platform_accounts_status_idx").on(t.status),
+    uniqueIndex("ad_platform_accounts_conn_platform_type_ext_uidx").on(
+      t.connectionId,
+      t.platform,
+      t.assetType,
+      t.externalAccountId
+    ),
   ]
 );
 
