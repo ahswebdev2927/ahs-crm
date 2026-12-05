@@ -26,6 +26,7 @@ import {
   manageMetaPageWebhookSubscription,
   processMetaWebhookDelivery,
   verifyMetaWebhookChallenge,
+  verifyMetaWebhookSignature,
 } from "./meta-webhook.service";
 
 const TEST_ROLE_ID = 999005;
@@ -683,5 +684,178 @@ describe("Phase 2.5 — Meta Webhook Infrastructure", () => {
       .from(adPlatformConnections)
       .where(eq(adPlatformConnections.id, connectionId));
     assert.equal(connAfterErr?.status, "expired");
+  });
+
+  it("9. Enforces raw-byte HMAC signature verification across whitespace/formatting variants, empty payloads, and missing secret config without persisting rejected events", async () => {
+    await db
+      .update(adPlatformConnections)
+      .set({ status: "connected", errorMessage: null })
+      .where(eq(adPlatformConnections.id, connectionId));
+
+    const payloadObj = {
+      object: "page",
+      entry: [
+        {
+          id: TEST_PAGE_ID,
+          time: 1796470000,
+          changes: [
+            {
+              field: "leadgen",
+              value: {
+                ad_id: "1234567890",
+                form_id: "9876543210",
+                leadgen_id: "lg_pretty_ws_1",
+                created_time: 1796470000,
+                page_id: TEST_PAGE_ID,
+                adgroup_id: "5555555555",
+              },
+            },
+          ],
+        },
+      ],
+    };
+
+    // Pretty-printed JSON signed over exact raw bytes verifies and enqueues cleanly
+    const prettyRaw = Buffer.from(JSON.stringify(payloadObj, null, 2), "utf8");
+    const prettySig = signBody(prettyRaw);
+    assert.doesNotThrow(() => verifyMetaWebhookSignature(prettyRaw, prettySig));
+
+    const prettyRes = await processMetaWebhookDelivery(prettyRaw, prettySig);
+    assert.equal(prettyRes.queued, 1);
+
+    // Minified JSON signed over exact minified bytes verifies cleanly as well
+    const minifiedRaw = Buffer.from(JSON.stringify(payloadObj), "utf8");
+    const minifiedSig = signBody(minifiedRaw);
+    assert.doesNotThrow(() => verifyMetaWebhookSignature(minifiedRaw, minifiedSig));
+
+    // Re-serialized / mismatched-whitespace signature against raw body must be rejected (401)
+    // and must NEVER create webhook events or sync jobs
+    const rejectedPayload = {
+      ...payloadObj,
+      entry: [
+        {
+          ...payloadObj.entry[0],
+          changes: [
+            {
+              field: "leadgen",
+              value: {
+                ...payloadObj.entry[0].changes[0].value,
+                leadgen_id: "lg_rejected_never_persisted",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const rejectedPrettyRaw = Buffer.from(JSON.stringify(rejectedPayload, null, 2), "utf8");
+    const wrongFormatSig = signBody(Buffer.from(JSON.stringify(rejectedPayload), "utf8"));
+
+    await assert.rejects(
+      () => processMetaWebhookDelivery(rejectedPrettyRaw, wrongFormatSig),
+      (err: unknown) => err instanceof AppError && err.statusCode === 401
+    );
+    await assert.rejects(
+      () => processMetaWebhookDelivery(rejectedPrettyRaw, null),
+      (err: unknown) => err instanceof AppError && err.statusCode === 401
+    );
+    await assert.rejects(
+      () => processMetaWebhookDelivery(rejectedPrettyRaw, "bad_prefix=" + "a".repeat(64)),
+      (err: unknown) => err instanceof AppError && err.statusCode === 401
+    );
+
+    const rejectedEvents = await db
+      .select({ id: adWebhookEvents.id })
+      .from(adWebhookEvents)
+      .where(eq(adWebhookEvents.eventId, "meta:leadgen:lg_rejected_never_persisted"));
+    assert.equal(rejectedEvents.length, 0);
+
+    const rejectedJobs = await db
+      .select({ id: adSyncJobs.id })
+      .from(adSyncJobs)
+      .where(eq(adSyncJobs.idempotencyKey, "meta:lead_retrieval:lg_rejected_never_persisted"));
+    assert.equal(rejectedJobs.length, 0);
+
+    // Empty payload handling: unsigned -> 401, validly signed empty body -> 400 (not 500)
+    const emptyBody = Buffer.alloc(0);
+    await assert.rejects(
+      () => processMetaWebhookDelivery(emptyBody, null),
+      (err: unknown) => err instanceof AppError && err.statusCode === 401
+    );
+    await assert.rejects(
+      () => processMetaWebhookDelivery(emptyBody, signBody(emptyBody)),
+      (err: unknown) =>
+        err instanceof AppError &&
+        err.statusCode === 400 &&
+        err.errorCode === "META_WEBHOOK_INVALID_PAYLOAD"
+    );
+
+    // Missing META_APP_SECRET fails closed with 500 META_WEBHOOK_CONFIG_ERROR
+    const savedAppSecret = process.env.META_APP_SECRET;
+    delete process.env.META_APP_SECRET;
+    try {
+      assert.throws(
+        () => verifyMetaWebhookSignature(minifiedRaw, minifiedSig),
+        (err: unknown) =>
+          err instanceof AppError &&
+          err.statusCode === 500 &&
+          err.errorCode === "META_WEBHOOK_CONFIG_ERROR"
+      );
+    } finally {
+      process.env.META_APP_SECRET = savedAppSecret;
+    }
+
+    // Accidental META_APP_SECRET === META_WEBHOOK_VERIFY_TOKEN warns safely without breaking dev/test
+    const savedVerifyToken = process.env.META_WEBHOOK_VERIFY_TOKEN;
+    process.env.META_WEBHOOK_VERIFY_TOKEN = process.env.META_APP_SECRET;
+    try {
+      assert.doesNotThrow(() => verifyMetaWebhookSignature(minifiedRaw, minifiedSig));
+    } finally {
+      process.env.META_WEBHOOK_VERIFY_TOKEN = savedVerifyToken;
+    }
+  });
+
+  it("10. Explicitly detects synthetic Meta Dashboard test sample (entry.id=0 + page_id=444444444444) as ignored without creating jobs", async () => {
+    const dashboardSampleRaw = Buffer.from(
+      JSON.stringify({
+        object: "page",
+        entry: [
+          {
+            id: "0",
+            time: 1796469943,
+            changes: [
+              {
+                field: "leadgen",
+                value: {
+                  ad_id: "444444444",
+                  form_id: "444444444444",
+                  leadgen_id: "lg_dashboard_sample_0",
+                  created_time: 1796469943,
+                  page_id: "444444444444",
+                  adgroup_id: "444444444444",
+                },
+              },
+            ],
+          },
+        ],
+      }),
+      "utf8"
+    );
+
+    const res = await processMetaWebhookDelivery(dashboardSampleRaw, signBody(dashboardSampleRaw));
+    assert.equal(res.ignored, 1);
+    assert.equal(res.queued, 0);
+
+    const [ignoredRow] = await db
+      .select()
+      .from(adWebhookEvents)
+      .where(eq(adWebhookEvents.eventId, "meta:leadgen:lg_dashboard_sample_0"));
+    assert.equal(ignoredRow?.status, "ignored");
+    assert.equal(ignoredRow?.errorMessage, "Synthetic Meta Dashboard test event (entry_id=0) ignored.");
+
+    const jobs = await db
+      .select({ id: adSyncJobs.id })
+      .from(adSyncJobs)
+      .where(eq(adSyncJobs.idempotencyKey, "meta:lead_retrieval:lg_dashboard_sample_0"));
+    assert.equal(jobs.length, 0);
   });
 });

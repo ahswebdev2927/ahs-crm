@@ -83,17 +83,42 @@ export function getMetaWebhookEnvConfig(options?: {
   });
 
   if (!parsed.success) {
+    const missingAppSecret = parsed.error.issues.some(
+      (issue) => issue.path[0] === "META_APP_SECRET"
+    );
     logger.error(
       {
-        event: "META_WEBHOOK_CONFIG_INVALID",
+        event: missingAppSecret
+          ? "META_WEBHOOK_SECRET_CONFIG_MISSING"
+          : "META_WEBHOOK_CONFIG_INVALID",
         field: parsed.error.issues[0]?.path.join("."),
       },
-      "Meta webhook environment configuration is invalid or incomplete"
+      missingAppSecret
+        ? "META_APP_SECRET is missing or empty for Meta webhook verification"
+        : "Meta webhook environment configuration is invalid or incomplete"
     );
     throw new AppError(
       "Meta webhook integration is not configured on the server.",
       500,
       "META_WEBHOOK_CONFIG_ERROR"
+    );
+  }
+
+  if (
+    parsed.data.META_WEBHOOK_VERIFY_TOKEN &&
+    parsed.data.META_APP_SECRET === parsed.data.META_WEBHOOK_VERIFY_TOKEN
+  ) {
+    logger.warn(
+      { event: "META_WEBHOOK_SECRET_MISCONFIGURED", reason: "app_secret_matches_verify_token" },
+      "META_APP_SECRET matches META_WEBHOOK_VERIFY_TOKEN; verify App Secret is set from Meta App Basic Settings"
+    );
+  } else if (
+    parsed.data.META_APP_ID &&
+    parsed.data.META_APP_SECRET === parsed.data.META_APP_ID
+  ) {
+    logger.warn(
+      { event: "META_WEBHOOK_SECRET_MISCONFIGURED", reason: "app_secret_matches_app_id" },
+      "META_APP_SECRET matches META_APP_ID; verify App Secret is set from Meta App Basic Settings"
     );
   }
 
@@ -171,7 +196,11 @@ export function verifyMetaWebhookSignature(
 
   if (!signatureHeader) {
     logger.warn(
-      { event: "META_WEBHOOK_SIGNATURE_MISSING" },
+      {
+        event: "META_WEBHOOK_SIGNATURE_HEADER_MISSING",
+        hasSignatureHeader: false,
+        rawBodyBytes: rawBody.byteLength,
+      },
       "Rejected Meta webhook request without X-Hub-Signature-256 header"
     );
     throw new AppError(
@@ -181,10 +210,16 @@ export function verifyMetaWebhookSignature(
     );
   }
 
-  const match = /^sha256=([a-f0-9]{64})$/i.exec(signatureHeader.trim());
+  const normalizedHeader = signatureHeader.trim();
+  const match = /^sha256=([a-f0-9]{64})$/i.exec(normalizedHeader);
   if (!match) {
     logger.warn(
-      { event: "META_WEBHOOK_SIGNATURE_MALFORMED" },
+      {
+        event: "META_WEBHOOK_SIGNATURE_FORMAT_INVALID",
+        hasSignatureHeader: true,
+        hasSha256Prefix: normalizedHeader.toLowerCase().startsWith("sha256="),
+        rawBodyBytes: rawBody.byteLength,
+      },
       "Rejected Meta webhook request with malformed signature header"
     );
     throw new AppError(
@@ -203,7 +238,15 @@ export function verifyMetaWebhookSignature(
 
   if (!timingSafeStringEqual(providedHex, expectedHex)) {
     logger.warn(
-      { event: "META_WEBHOOK_SIGNATURE_MISMATCH" },
+      {
+        event: "META_WEBHOOK_SIGNATURE_MISMATCH",
+        hasSignatureHeader: true,
+        signatureFormatValid: true,
+        rawBodyBytes: rawBody.byteLength,
+        appSecretLength: config.META_APP_SECRET.length,
+        expectedDigestLength: expectedHex.length,
+        providedDigestLength: providedHex.length,
+      },
       "Rejected Meta webhook request due to HMAC signature mismatch"
     );
     throw new AppError(
@@ -212,6 +255,17 @@ export function verifyMetaWebhookSignature(
       "META_WEBHOOK_INVALID_SIGNATURE"
     );
   }
+
+  logger.debug(
+    {
+      event: "META_WEBHOOK_SIGNATURE_VERIFIED",
+      hasSignatureHeader: true,
+      signatureFormatValid: true,
+      rawBodyBytes: rawBody.byteLength,
+      appSecretLength: config.META_APP_SECRET.length,
+    },
+    "Verified Meta webhook HMAC-SHA256 signature"
+  );
 }
 
 export interface MetaWebhookDeliveryResult {
@@ -239,12 +293,16 @@ function selectPreferredPageRecord(
 
 function validatePageEligibilityForLeadgen(
   pageId: string,
-  page: MetaWebhookPageLookupRecord | undefined
+  page: MetaWebhookPageLookupRecord | undefined,
+  entryId?: string
 ): { eligible: true; page: MetaWebhookPageLookupRecord } | { eligible: false; reason: string } {
-  if (pageId === "0") {
+  if (entryId === "0" || pageId === "0") {
     return {
       eligible: false,
-      reason: "Synthetic Meta Dashboard test event (page_id=0) ignored.",
+      reason:
+        entryId === "0"
+          ? "Synthetic Meta Dashboard test event (entry_id=0) ignored."
+          : "Synthetic Meta Dashboard test event (page_id=0) ignored.",
     };
   }
 
@@ -327,14 +385,24 @@ export async function processMetaWebhookDelivery(
   };
 
   if (payload.object !== "page") {
-    await persistIgnoredWebhookEvent({
+    const reason = `Unsupported Meta webhook object: ${payload.object}.`;
+    const ignoredRes = await persistIgnoredWebhookEvent({
       connectionId: null,
       accountId: null,
       eventId: `meta:ignored:${sha256Hex(rawBody).slice(0, 32)}`,
       externalLeadId: null,
       payloadJson: JSON.stringify(payload),
-      reason: `Unsupported Meta webhook object: ${payload.object}.`,
+      reason,
     });
+    logger.info(
+      {
+        event: "META_WEBHOOK_EVENT_IGNORED",
+        reason,
+        object: payload.object,
+        inserted: ignoredRes.inserted,
+      },
+      "Ignored Meta webhook event"
+    );
     result.ignored += 1;
     return result;
   }
@@ -372,14 +440,25 @@ export async function processMetaWebhookDelivery(
       const envelopeJson = JSON.stringify(envelopeContext);
 
       if (change.field !== "leadgen") {
+        const reason = `Unsupported Meta webhook field: ${change.field}.`;
         const ignoredRes = await persistIgnoredWebhookEvent({
           connectionId: pageMap.get(entry.id)?.connectionId ?? null,
           accountId: pageMap.get(entry.id)?.id ?? null,
           eventId: `meta:ignored:${sha256Hex(envelopeJson).slice(0, 32)}`,
           externalLeadId: null,
           payloadJson: envelopeJson,
-          reason: `Unsupported Meta webhook field: ${change.field}.`,
+          reason,
         });
+        logger.info(
+          {
+            event: "META_WEBHOOK_EVENT_IGNORED",
+            reason,
+            entryId: entry.id,
+            field: change.field,
+            inserted: ignoredRes.inserted,
+          },
+          "Ignored Meta webhook event"
+        );
         if (ignoredRes.inserted) {
           result.ignored += 1;
         } else {
@@ -390,14 +469,25 @@ export async function processMetaWebhookDelivery(
 
       const leadgenParsed = metaWebhookLeadgenValueSchema.safeParse(change.value);
       if (!leadgenParsed.success) {
+        const reason = "Malformed Meta leadgen change payload.";
         const ignoredRes = await persistIgnoredWebhookEvent({
           connectionId: pageMap.get(entry.id)?.connectionId ?? null,
           accountId: pageMap.get(entry.id)?.id ?? null,
           eventId: `meta:ignored:${sha256Hex(envelopeJson).slice(0, 32)}`,
           externalLeadId: null,
           payloadJson: envelopeJson,
-          reason: "Malformed Meta leadgen change payload.",
+          reason,
         });
+        logger.info(
+          {
+            event: "META_WEBHOOK_EVENT_IGNORED",
+            reason,
+            entryId: entry.id,
+            field: change.field,
+            inserted: ignoredRes.inserted,
+          },
+          "Ignored Meta webhook event"
+        );
         if (ignoredRes.inserted) {
           result.ignored += 1;
         } else {
@@ -412,7 +502,7 @@ export async function processMetaWebhookDelivery(
       const idempotencyKey = `meta:lead_retrieval:${leadgen.leadgen_id}`;
       const matchedPage = pageMap.get(effectivePageId);
 
-      const eligibility = validatePageEligibilityForLeadgen(effectivePageId, matchedPage);
+      const eligibility = validatePageEligibilityForLeadgen(effectivePageId, matchedPage, entry.id);
       if (!eligibility.eligible) {
         const ignoredRes = await persistIgnoredWebhookEvent({
           connectionId: matchedPage?.connectionId ?? null,
@@ -422,6 +512,17 @@ export async function processMetaWebhookDelivery(
           payloadJson: envelopeJson,
           reason: eligibility.reason,
         });
+        logger.info(
+          {
+            event: "META_WEBHOOK_EVENT_IGNORED",
+            reason: eligibility.reason,
+            entryId: entry.id,
+            pageId: effectivePageId,
+            hasExternalLeadId: true,
+            inserted: ignoredRes.inserted,
+          },
+          "Ignored Meta webhook event"
+        );
         if (ignoredRes.inserted) {
           result.ignored += 1;
         } else {

@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
-import { and, eq, like } from "drizzle-orm";
+import { and, inArray, like } from "drizzle-orm";
 import { db } from "@/db";
 import { adWebhookEvents } from "@/db/schema";
 import { rateLimits } from "@/db/schema/security";
@@ -31,8 +31,12 @@ describe("Phase 2.5 — Meta Webhook Route & Proxy Security", () => {
       .delete(adWebhookEvents)
       .where(
         and(
-          eq(adWebhookEvents.platform, "meta"),
-          eq(adWebhookEvents.eventId, "meta:leadgen:route_test_444")
+          inArray(adWebhookEvents.platform, ["meta"]),
+          inArray(adWebhookEvents.eventId, [
+            "meta:leadgen:route_test_444",
+            "meta:leadgen:route_pretty_1",
+            "meta:leadgen:route_rejected_1",
+          ])
         )
       );
   });
@@ -44,8 +48,12 @@ describe("Phase 2.5 — Meta Webhook Route & Proxy Security", () => {
       .delete(adWebhookEvents)
       .where(
         and(
-          eq(adWebhookEvents.platform, "meta"),
-          eq(adWebhookEvents.eventId, "meta:leadgen:route_test_444")
+          inArray(adWebhookEvents.platform, ["meta"]),
+          inArray(adWebhookEvents.eventId, [
+            "meta:leadgen:route_test_444",
+            "meta:leadgen:route_pretty_1",
+            "meta:leadgen:route_rejected_1",
+          ])
         )
       );
   });
@@ -196,5 +204,108 @@ describe("Phase 2.5 — Meta Webhook Route & Proxy Security", () => {
         ),
       (err: unknown) => err instanceof AppError && err.statusCode === 403
     );
+  });
+
+  it("6. POST /api/webhooks/meta preserves exact raw bytes for pretty-printed JSON and handles empty bodies safely", async () => {
+    const prettyObj = {
+      object: "page",
+      entry: [
+        {
+          id: "0",
+          time: 1796470100,
+          changes: [
+            {
+              field: "leadgen",
+              value: {
+                leadgen_id: "route_pretty_1",
+                page_id: "444444444444",
+                note: "Unicode café ✓",
+              },
+            },
+          ],
+        },
+      ],
+    };
+    const prettyRaw = JSON.stringify(prettyObj, null, 2);
+    const prettySig =
+      "sha256=" +
+      crypto
+        .createHmac("sha256", process.env.META_APP_SECRET!)
+        .update(Buffer.from(prettyRaw, "utf8"))
+        .digest("hex");
+
+    const validPrettyReq = new NextRequest("http://localhost:3000/api/webhooks/meta", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-hub-signature-256": prettySig,
+      },
+      body: prettyRaw,
+    });
+    const validPrettyRes = await webhookPost(validPrettyReq, { params: Promise.resolve({}) });
+    assert.equal(validPrettyRes.status, 200);
+
+    // Signature computed over minified JSON when wire payload is pretty-printed must fail 401
+    // and leave 0 DB records
+    const rejectedObj = {
+      ...prettyObj,
+      entry: [
+        {
+          ...prettyObj.entry[0],
+          changes: [
+            {
+              field: "leadgen",
+              value: { leadgen_id: "route_rejected_1", page_id: "444444444444" },
+            },
+          ],
+        },
+      ],
+    };
+    const rejectedPrettyWire = JSON.stringify(rejectedObj, null, 2);
+    const minifiedSig =
+      "sha256=" +
+      crypto
+        .createHmac("sha256", process.env.META_APP_SECRET!)
+        .update(Buffer.from(JSON.stringify(rejectedObj), "utf8"))
+        .digest("hex");
+
+    const mismatchReq = new NextRequest("http://localhost:3000/api/webhooks/meta", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-hub-signature-256": minifiedSig,
+      },
+      body: rejectedPrettyWire,
+    });
+    const mismatchRes = await webhookPost(mismatchReq, { params: Promise.resolve({}) });
+    assert.equal(mismatchRes.status, 401);
+
+    const rejectedRows = await db
+      .select({ id: adWebhookEvents.id })
+      .from(adWebhookEvents)
+      .where(inArray(adWebhookEvents.eventId, ["meta:leadgen:route_rejected_1"]));
+    assert.equal(rejectedRows.length, 0);
+
+    // Empty body handling: unsigned -> 401, validly signed empty body -> 400
+    const emptyUnsignedReq = new NextRequest("http://localhost:3000/api/webhooks/meta", {
+      method: "POST",
+      body: "",
+    });
+    const emptyUnsignedRes = await webhookPost(emptyUnsignedReq, { params: Promise.resolve({}) });
+    assert.equal(emptyUnsignedRes.status, 401);
+
+    const emptySig =
+      "sha256=" +
+      crypto
+        .createHmac("sha256", process.env.META_APP_SECRET!)
+        .update(Buffer.alloc(0))
+        .digest("hex");
+    const emptySignedReq = new NextRequest("http://localhost:3000/api/webhooks/meta", {
+      method: "POST",
+      headers: { "x-hub-signature-256": emptySig },
+      body: "",
+    });
+    const emptySignedRes = await webhookPost(emptySignedReq, { params: Promise.resolve({}) });
+    assert.equal(emptySignedRes.status, 400);
   });
 });
