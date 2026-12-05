@@ -61,8 +61,8 @@ export const proxy = async (request: NextRequest) => {
   // 1. CORS & CSRF Checks for API routes
   // =============================================================
   if (pathname.startsWith("/api/")) {
-    // Exclude cron routes from standard CORS/CSRF checks
-    if (pathname.startsWith("/api/cron/")) {
+    // Exclude cron routes and the Meta webhook callback from browser CORS/CSRF checks
+    if (pathname.startsWith("/api/cron/") || pathname === "/api/webhooks/meta") {
       return NextResponse.next();
     }
 

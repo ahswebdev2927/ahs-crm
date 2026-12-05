@@ -19,8 +19,10 @@ import {
   type MetaGraphAdAccount,
   type MetaGraphBusiness,
   type MetaGraphPage,
+  type MetaPageWebhookSubscription,
   type SaveMetaAssetsSelectionInput,
 } from "../schemas/meta-discovery.schema";
+import { parseMetaAssetMetadataSafe } from "../repositories/meta-webhook.repository";
 import {
   metaConnectionMetadataSchema,
   metaOwnershipScopeSchema,
@@ -57,6 +59,7 @@ export interface DiscoveredMetaPageDto {
   leadAdsEligibilityReason: string | null;
   isSelected: boolean;
   persistedStatus: string | null;
+  webhookSubscription: MetaPageWebhookSubscription | null;
 }
 
 export interface DiscoveredMetaAdAccountDto {
@@ -379,6 +382,7 @@ async function discoverMetaAssetsInternal(
       };
       const readiness = evaluatePageReadiness(normalizedPage, grantedScopes);
       const persisted = persistedPageMap.get(page.id);
+      const persistedMeta = parseMetaAssetMetadataSafe(persisted?.metadata ?? null);
       pages.push({
         externalId: page.id,
         name: page.name,
@@ -393,6 +397,10 @@ async function discoverMetaAssetsInternal(
         leadAdsEligibilityReason: readiness.leadAdsEligibilityReason,
         isSelected: persisted?.status === "connected",
         persistedStatus: persisted?.status ?? null,
+        webhookSubscription:
+          persisted?.status === "connected"
+            ? persistedMeta?.webhookSubscription ?? null
+            : null,
         rawPageAccessToken: page.access_token ?? null,
       });
     }
@@ -574,6 +582,9 @@ export async function saveSelectedMetaAssets(
         generalReadinessReason: page.generalReadinessReason,
         leadAdsEligible: page.leadAdsEligible,
         leadAdsEligibilityReason: page.leadAdsEligibilityReason,
+        ...(page.persistedStatus === "connected" && page.webhookSubscription
+          ? { webhookSubscription: page.webhookSubscription }
+          : {}),
       })
     );
 

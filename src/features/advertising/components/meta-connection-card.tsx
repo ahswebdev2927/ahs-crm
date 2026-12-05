@@ -17,6 +17,7 @@ import {
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertTriangle,
+  Bell,
   CheckCircle2,
   ExternalLink,
   Megaphone,
@@ -25,6 +26,27 @@ import {
   Unlink,
   XCircle,
 } from "lucide-react";
+
+export interface MetaWebhookSummaryData {
+  configured: boolean;
+  subscribedPagesCount: number;
+  connectedPagesCount: number;
+  subscriptionCounts: {
+    subscribed: number;
+    notSubscribed: number;
+    verificationFailed: number;
+    error: number;
+  };
+  eventCounts: {
+    queued: number;
+    ignored: number;
+    processed: number;
+    failed: number;
+    total: number;
+  };
+  pendingJobsCount: number;
+  lastEventAt: Date | string | null;
+}
 
 export interface MetaConnectionCardData {
   id: string;
@@ -43,6 +65,7 @@ export interface MetaConnectionCardData {
     pages: Array<{ id: string; externalAccountId: string; name: string }>;
     adAccounts: Array<{ id: string; externalAccountId: string; name: string; currency: string }>;
   } | null;
+  webhookSummary?: MetaWebhookSummaryData | null;
 }
 
 interface MetaConnectionCardProps {
@@ -73,6 +96,18 @@ function formatDateLabel(value: Date | string | number | null): string {
     day: "2-digit",
     month: "short",
     year: "numeric",
+  });
+}
+
+function formatDateTimeLabel(value: Date | string | number | null): string {
+  if (!value) return "No events received";
+  const date = typeof value === "number" ? new Date(value) : new Date(value);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleString("en-IN", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
   });
 }
 
@@ -236,6 +271,78 @@ export function MetaConnectionCard({
                   {connection.connectedAssets.adAccounts.length > 0
                     ? `${connection.connectedAssets.adAccounts.length} connected`
                     : "None selected"}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {connection?.webhookSummary && (
+            <div className="p-3 rounded-lg border border-border/60 bg-muted/15 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium flex items-center gap-1.5 text-foreground">
+                  <Bell className="h-3.5 w-3.5 text-primary" />
+                  <span>Webhook Status</span>
+                </span>
+                {connection.webhookSummary.configured ? (
+                  <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 text-[10px]">
+                    Configured
+                  </Badge>
+                ) : (
+                  <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30 text-[10px]">
+                    Setup Incomplete
+                  </Badge>
+                )}
+              </div>
+
+              <div className="flex justify-between gap-2">
+                <span className="text-muted-foreground">Page Subscriptions:</span>
+                <span className="font-medium text-right">
+                  {connection.webhookSummary.subscribedPagesCount} /{" "}
+                  {connection.webhookSummary.connectedPagesCount} subscribed
+                </span>
+              </div>
+
+              {(connection.webhookSummary.subscriptionCounts.verificationFailed > 0 ||
+                connection.webhookSummary.subscriptionCounts.error > 0) && (
+                <div className="text-[11px] text-amber-700 dark:text-amber-400">
+                  {connection.webhookSummary.subscriptionCounts.error > 0 &&
+                    `${connection.webhookSummary.subscriptionCounts.error} page(s) with subscription errors. `}
+                  {connection.webhookSummary.subscriptionCounts.verificationFailed > 0 &&
+                    `${connection.webhookSummary.subscriptionCounts.verificationFailed} page(s) failed verification.`}
+                </div>
+              )}
+
+              <div className="grid grid-cols-4 gap-1.5 pt-1 text-center">
+                <div className="rounded border border-border/50 bg-background/70 px-1.5 py-1">
+                  <div className="text-[10px] text-muted-foreground">Queued</div>
+                  <div className="font-semibold text-foreground">
+                    {connection.webhookSummary.eventCounts.queued}
+                  </div>
+                </div>
+                <div className="rounded border border-border/50 bg-background/70 px-1.5 py-1">
+                  <div className="text-[10px] text-muted-foreground">Ignored</div>
+                  <div className="font-semibold text-foreground">
+                    {connection.webhookSummary.eventCounts.ignored}
+                  </div>
+                </div>
+                <div className="rounded border border-border/50 bg-background/70 px-1.5 py-1">
+                  <div className="text-[10px] text-muted-foreground">Failed</div>
+                  <div className="font-semibold text-foreground">
+                    {connection.webhookSummary.eventCounts.failed}
+                  </div>
+                </div>
+                <div className="rounded border border-border/50 bg-background/70 px-1.5 py-1">
+                  <div className="text-[10px] text-muted-foreground">Jobs</div>
+                  <div className="font-semibold text-foreground">
+                    {connection.webhookSummary.pendingJobsCount}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex justify-between gap-2 text-[11px]">
+                <span className="text-muted-foreground">Last Webhook:</span>
+                <span className="font-medium text-right">
+                  {formatDateTimeLabel(connection.webhookSummary.lastEventAt)}
                 </span>
               </div>
             </div>

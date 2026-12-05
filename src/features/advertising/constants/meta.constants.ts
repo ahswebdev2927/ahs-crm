@@ -112,3 +112,28 @@ export const META_AD_FIELDS =
   "id,name,status,effective_status,adset_id,campaign_id,creative{id,object_story_spec}";
 export const META_LEAD_FORM_FIELDS =
   "id,name,status,locale,leads_count,questions,created_time";
+
+/**
+ * Phase 2.5 Meta Webhook Infrastructure constants.
+ */
+export const META_LEAD_RETRIEVAL_JOB_TYPE = "meta_lead_retrieval";
+export const META_WEBHOOK_SUBSCRIBED_FIELDS = ["leadgen"] as const;
+export const META_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024; // 1 MB
+
+export const META_WEBHOOK_VERIFY_RATE_LIMIT = {
+  KEY: "meta_webhook_verify",
+  LIMIT: 60,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const META_WEBHOOK_INGEST_RATE_LIMIT = {
+  KEY: "meta_webhook_ingest",
+  LIMIT: 300,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const META_WEBHOOK_SUBSCRIPTION_RATE_LIMIT = {
+  KEY: "meta_webhook_subscription",
+  LIMIT: 30,
+  WINDOW_MS: 60_000,
+} as const;

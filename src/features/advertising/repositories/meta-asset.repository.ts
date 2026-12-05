@@ -7,6 +7,7 @@ import {
   metaOwnershipScopeSchema,
   type MetaOwnershipScope,
 } from "../schemas/meta-oauth.schema";
+import { mergeMetaPageWebhookMetadata } from "./meta-webhook.repository";
 
 export interface SafeMetaAccountRecord {
   id: string;
@@ -245,7 +246,7 @@ export async function syncSelectedMetaAssetsTransaction(
 
     let disconnectedCount = 0;
 
-    // Mark deselected Pages as disconnected and clear their Page Access Tokens
+    // Mark deselected Pages as disconnected, clear Page Access Tokens, and reset webhook subscription state
     const pageDisconnectWhere =
       selectedPages.length > 0
         ? and(
@@ -262,16 +263,26 @@ export async function syncSelectedMetaAssetsTransaction(
             eq(adPlatformAccounts.status, "connected")
           );
 
-    const disconnectedPages = await tx
-      .update(adPlatformAccounts)
-      .set({
-        status: "disconnected",
-        accessToken: null,
-        updatedAt: now,
+    const pagesToDisconnect = await tx
+      .select({
+        id: adPlatformAccounts.id,
+        metadata: adPlatformAccounts.metadata,
       })
-      .where(pageDisconnectWhere)
-      .returning({ id: adPlatformAccounts.id });
-    disconnectedCount += disconnectedPages.length;
+      .from(adPlatformAccounts)
+      .where(pageDisconnectWhere);
+
+    for (const row of pagesToDisconnect) {
+      await tx
+        .update(adPlatformAccounts)
+        .set({
+          status: "disconnected",
+          accessToken: null,
+          metadata: mergeMetaPageWebhookMetadata(row.metadata, undefined),
+          updatedAt: now,
+        })
+        .where(eq(adPlatformAccounts.id, row.id));
+    }
+    disconnectedCount += pagesToDisconnect.length;
 
     // Mark deselected Ad Accounts as disconnected
     const adAccountDisconnectWhere =

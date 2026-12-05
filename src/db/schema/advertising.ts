@@ -270,9 +270,20 @@ export const adWebhookEvents = sqliteTable(
   {
     id: text("id").primaryKey(), // UUID
     platform: text("platform", { enum: ["meta", "google"] }).notNull(),
+    connectionId: text("connection_id").references(() => adPlatformConnections.id, {
+      onDelete: "set null",
+    }),
+    accountId: text("account_id").references(() => adPlatformAccounts.id, {
+      onDelete: "set null",
+    }),
     eventId: text("event_id"),
+    externalLeadId: text("external_lead_id"),
     payload: text("payload").notNull(), // Raw JSON
-    status: text("status").notNull().default("received"),
+    status: text("status", {
+      enum: ["received", "queued", "ignored", "processed", "failed"],
+    })
+      .notNull()
+      .default("received"),
     errorMessage: text("error_message"),
     processedAt: integer("processed_at", { mode: "timestamp_ms" }),
     createdAt: integer("created_at", { mode: "timestamp_ms" })
@@ -280,7 +291,10 @@ export const adWebhookEvents = sqliteTable(
       .default(sql`(strftime('%s', 'now') * 1000)`),
   },
   (t) => [
-    index("ad_webhook_events_platform_event_idx").on(t.platform, t.eventId),
+    uniqueIndex("ad_webhook_events_platform_event_uidx")
+      .on(t.platform, t.eventId)
+      .where(sql`${t.eventId} IS NOT NULL`),
+    index("ad_webhook_events_account_created_idx").on(t.accountId, t.createdAt),
     index("ad_webhook_events_status_created_idx").on(t.status, t.createdAt),
   ]
 );
@@ -295,6 +309,10 @@ export const adSyncJobs = sqliteTable(
     id: text("id").primaryKey(), // UUID
     platform: text("platform", { enum: ["meta", "google", "csv", "excel"] }).notNull(),
     jobType: text("job_type").notNull(),
+    webhookEventId: text("webhook_event_id").references(() => adWebhookEvents.id, {
+      onDelete: "set null",
+    }),
+    idempotencyKey: text("idempotency_key"),
     status: text("status", { enum: ["pending", "running", "completed", "failed", "retrying"] })
       .notNull()
       .default("pending"),
@@ -319,6 +337,9 @@ export const adSyncJobs = sqliteTable(
     uniqueIndex("ad_sync_jobs_running_lock_uidx")
       .on(t.platform, t.jobType)
       .where(sql`${t.status} = 'running'`),
+    uniqueIndex("ad_sync_jobs_idempotency_key_uidx")
+      .on(t.platform, t.jobType, t.idempotencyKey)
+      .where(sql`${t.idempotencyKey} IS NOT NULL`),
   ]
 );
 
@@ -540,6 +561,26 @@ export const adIncomingLeadsRelations = relations(adIncomingLeads, ({ one }) => 
     fields: [adIncomingLeads.duplicateOfLeadId],
     references: [leads.id],
   }),
+}));
+
+export const adWebhookEventsRelations = relations(adWebhookEvents, ({ one, many }) => ({
+  connection: one(adPlatformConnections, {
+    fields: [adWebhookEvents.connectionId],
+    references: [adPlatformConnections.id],
+  }),
+  account: one(adPlatformAccounts, {
+    fields: [adWebhookEvents.accountId],
+    references: [adPlatformAccounts.id],
+  }),
+  syncJobs: many(adSyncJobs),
+}));
+
+export const adSyncJobsRelations = relations(adSyncJobs, ({ one, many }) => ({
+  webhookEvent: one(adWebhookEvents, {
+    fields: [adSyncJobs.webhookEventId],
+    references: [adWebhookEvents.id],
+  }),
+  logs: many(adSyncLogs),
 }));
 
 export const adImportBatchesRelations = relations(adImportBatches, ({ one, many }) => ({

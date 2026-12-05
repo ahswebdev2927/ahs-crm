@@ -62,6 +62,18 @@ export function metaGraphPaginatedResponseSchema<T extends z.ZodTypeAny>(itemSch
 }
 
 /**
+ * Persisted Page webhook subscription state inside ad_platform_accounts.metadata.
+ */
+export const metaPageWebhookSubscriptionSchema = z.object({
+  status: z.enum(["subscribed", "not_subscribed", "verification_failed", "error"]),
+  subscribedFields: z.array(z.string()).default([]),
+  checkedAt: z.string().nullable().default(null),
+  errorMessage: z.string().nullable().default(null),
+});
+
+export type MetaPageWebhookSubscription = z.infer<typeof metaPageWebhookSubscriptionSchema>;
+
+/**
  * Safe non-secret asset metadata persisted in ad_platform_accounts.metadata.
  */
 export const metaAssetMetadataSchema = z.object({
@@ -73,6 +85,7 @@ export const metaAssetMetadataSchema = z.object({
   generalReadinessReason: z.string().nullable(),
   leadAdsEligible: z.boolean().nullable(),
   leadAdsEligibilityReason: z.string().nullable(),
+  webhookSubscription: metaPageWebhookSubscriptionSchema.optional(),
 });
 
 export type MetaAssetMetadata = z.infer<typeof metaAssetMetadataSchema>;

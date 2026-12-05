@@ -11,6 +11,8 @@ import {
 import type { IncomingLeadQueryInput } from "../schemas/advertising.schema";
 import { metaConnectionMetadataSchema } from "../schemas/meta-oauth.schema";
 import { findConnectedMetaAssetsSummary } from "../repositories/meta-asset.repository";
+import { getMetaWebhookStatusSummary } from "../repositories/meta-webhook.repository";
+import { isMetaWebhookConfigured } from "./meta-webhook.service";
 
 export interface AdvertisingOverviewMetrics {
   totalIncoming: number;
@@ -226,10 +228,11 @@ export async function getPlatformConnectionsList() {
     .leftJoin(users, eq(adPlatformConnections.connectedById, users.id))
     .orderBy(adPlatformConnections.platform);
 
-  const ahsMetaSummary = await findConnectedMetaAssetsSummary({
-    ownershipType: "ahs",
-    customerId: null,
-  });
+  const ahsScope = { ownershipType: "ahs" as const, customerId: null };
+  const [ahsMetaSummary, ahsWebhookSummary] = await Promise.all([
+    findConnectedMetaAssetsSummary(ahsScope),
+    getMetaWebhookStatusSummary(ahsScope, isMetaWebhookConfigured()),
+  ]);
 
   return rows.map(({ metadata: rawMetadata, ...rest }) => {
     let safeMeta: {
@@ -258,10 +261,16 @@ export async function getPlatformConnectionsList() {
         ? ahsMetaSummary
         : null;
 
+    const webhookSummary =
+      rest.platform === "meta" && rest.ownershipType === "ahs"
+        ? ahsWebhookSummary
+        : null;
+
     return {
       ...rest,
       meta: safeMeta,
       connectedAssets,
+      webhookSummary,
     };
   });
 }

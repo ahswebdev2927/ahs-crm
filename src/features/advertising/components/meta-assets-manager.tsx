@@ -12,6 +12,8 @@ import { Alert, AlertDescription } from "@/components/ui/alert";
 import {
   AlertTriangle,
   ArrowLeft,
+  Bell,
+  BellOff,
   Building2,
   CheckCircle2,
   ExternalLink,
@@ -20,9 +22,11 @@ import {
   Save,
   Search,
   ShieldAlert,
+  ShieldCheck,
   XCircle,
 } from "lucide-react";
 import type { MetaDiscoveryResult } from "../services/meta-discovery.service";
+import type { MetaPageWebhookSubscription } from "../schemas/meta-discovery.schema";
 
 interface MetaAssetsManagerProps {
   initialConnectionStatus: "connected" | "disconnected" | "expired" | "error" | "missing";
@@ -45,6 +49,15 @@ export function MetaAssetsManager({
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [errorCode, setErrorCode] = React.useState<string | null>(null);
   const [saveSuccess, setSaveSuccess] = React.useState<string | null>(null);
+  const [pageSubLoading, setPageSubLoading] = React.useState<
+    Record<string, "subscribe" | "unsubscribe" | "verify" | undefined>
+  >({});
+  const [pageSubFeedback, setPageSubFeedback] = React.useState<
+    Record<
+      string,
+      { type: "success" | "error"; message: string; errorCode?: string | null } | undefined
+    >
+  >({});
 
   const fetchAndApplyDiscovery = React.useCallback(async (signal?: AbortSignal) => {
     try {
@@ -196,6 +209,115 @@ export function MetaAssetsManager({
         ? prev.filter((id) => id !== externalId)
         : [...prev, externalId]
     );
+  }
+
+  async function handlePageWebhookAction(
+    pageExternalId: string,
+    action: "subscribe" | "unsubscribe" | "verify"
+  ) {
+    setPageSubLoading((prev) => ({ ...prev, [pageExternalId]: action }));
+    setPageSubFeedback((prev) => ({ ...prev, [pageExternalId]: undefined }));
+
+    try {
+      const response = await fetch("/api/integrations/meta/webhooks/subscriptions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ pageExternalId, action }),
+      });
+
+      const payload = (await response.json().catch(() => null)) as {
+        status?: boolean;
+        message?: string;
+        errorCode?: string;
+        code?: string;
+        data?: {
+          pageExternalId: string;
+          pageName: string;
+          subscription: MetaPageWebhookSubscription;
+        };
+      } | null;
+
+      if (!response.ok || !payload?.status || !payload.data) {
+        const errCode = payload?.errorCode ?? payload?.code ?? null;
+        const message =
+          payload?.message ?? "Failed to update Facebook Page webhook subscription.";
+        setDiscovery((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            pages: prev.pages.map((p) =>
+              p.externalId === pageExternalId
+                ? {
+                    ...p,
+                    webhookSubscription: {
+                      status: "error",
+                      subscribedFields: p.webhookSubscription?.subscribedFields ?? [],
+                      checkedAt: new Date().toISOString(),
+                      errorMessage: message,
+                    },
+                  }
+                : p
+            ),
+          };
+        });
+        setPageSubFeedback((prev) => ({
+          ...prev,
+          [pageExternalId]: { type: "error", message, errorCode: errCode },
+        }));
+        router.refresh();
+        return;
+      }
+
+      const updatedSubscription = payload.data.subscription;
+      setDiscovery((prev) => {
+        if (!prev) return prev;
+        return {
+          ...prev,
+          pages: prev.pages.map((p) =>
+            p.externalId === pageExternalId
+              ? { ...p, webhookSubscription: updatedSubscription }
+              : p
+          ),
+        };
+      });
+
+      if (updatedSubscription.status === "verification_failed") {
+        setPageSubFeedback((prev) => ({
+          ...prev,
+          [pageExternalId]: {
+            type: "error",
+            message:
+              updatedSubscription.errorMessage ??
+              "Subscription verification failed on Meta Graph API.",
+          },
+        }));
+      } else {
+        const successLabel =
+          action === "subscribe"
+            ? "Subscribed to leadgen webhooks and verified."
+            : action === "unsubscribe"
+              ? "Unsubscribed from leadgen webhooks and verified."
+              : updatedSubscription.status === "subscribed"
+                ? "Verified: Page is subscribed to leadgen webhooks."
+                : "Verified: Page is not currently subscribed.";
+        setPageSubFeedback((prev) => ({
+          ...prev,
+          [pageExternalId]: { type: "success", message: successLabel },
+        }));
+      }
+
+      router.refresh();
+    } catch {
+      setPageSubFeedback((prev) => ({
+        ...prev,
+        [pageExternalId]: {
+          type: "error",
+          message: "Network error while updating webhook subscription.",
+        },
+      }));
+    } finally {
+      setPageSubLoading((prev) => ({ ...prev, [pageExternalId]: undefined }));
+    }
   }
 
   if (!canManage) {
@@ -445,60 +567,220 @@ export function MetaAssetsManager({
                   {filteredPages.map((page) => {
                     const checked = selectedPageIds.includes(page.externalId);
                     const selectable = page.leadAdsEligible;
+                    const checkboxId = `meta-page-${page.externalId}`;
+                    const isPersistedConnected =
+                      page.persistedStatus === "connected" && page.leadAdsEligible;
+                    const subStatus = page.webhookSubscription?.status ?? "not_subscribed";
+                    const activeAction = pageSubLoading[page.externalId];
+                    const feedback = pageSubFeedback[page.externalId];
+                    const persistedSubError =
+                      !feedback &&
+                      (subStatus === "error" || subStatus === "verification_failed")
+                        ? page.webhookSubscription?.errorMessage
+                        : null;
+
+                    const webhookBadge =
+                      subStatus === "subscribed"
+                        ? {
+                            label: "Webhook: Subscribed",
+                            className:
+                              "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
+                          }
+                        : subStatus === "verification_failed"
+                          ? {
+                              label: "Webhook: Verification Failed",
+                              className:
+                                "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30",
+                            }
+                          : subStatus === "error"
+                            ? {
+                                label: "Webhook: Subscription Error",
+                                className:
+                                  "bg-destructive/15 text-destructive border-destructive/30",
+                              }
+                            : {
+                                label: "Webhook: Not Subscribed",
+                                className: "bg-muted text-muted-foreground border-border/70",
+                              };
+
                     return (
-                      <label
+                      <div
                         key={page.externalId}
-                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 text-xs ${
-                          selectable ? "cursor-pointer hover:bg-muted/30" : "opacity-75 cursor-not-allowed bg-muted/10"
+                        className={`flex flex-col gap-3 p-3 text-xs ${
+                          selectable ? "hover:bg-muted/30" : "opacity-75 bg-muted/10"
                         }`}
                       >
-                        <div className="flex items-start gap-3">
-                          <Checkbox
-                            checked={checked}
-                            disabled={!selectable || isSaving || !discovery.canSaveSelection}
-                            onCheckedChange={() => {
-                              if (selectable) togglePage(page.externalId);
-                            }}
-                            aria-label={`Select Facebook Page ${page.name}`}
-                          />
-                          <div className="space-y-1">
-                            <div className="font-medium text-foreground flex flex-wrap items-center gap-2">
-                              <span>{page.name}</span>
-                              <span className="text-[10px] font-mono text-muted-foreground">
-                                {page.externalId}
-                              </span>
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                          <label
+                            htmlFor={checkboxId}
+                            className={`flex items-start gap-3 flex-1 ${
+                              selectable ? "cursor-pointer" : "cursor-not-allowed"
+                            }`}
+                          >
+                            <Checkbox
+                              id={checkboxId}
+                              checked={checked}
+                              disabled={!selectable || isSaving || !discovery.canSaveSelection}
+                              onCheckedChange={() => {
+                                if (selectable) togglePage(page.externalId);
+                              }}
+                              aria-label={`Select Facebook Page ${page.name}`}
+                            />
+                            <div className="space-y-1">
+                              <div className="font-medium text-foreground flex flex-wrap items-center gap-2">
+                                <span>{page.name}</span>
+                                <span className="text-[10px] font-mono text-muted-foreground">
+                                  {page.externalId}
+                                </span>
+                              </div>
+                              <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5">
+                                {page.category && <span>Category: {page.category}</span>}
+                                <span>Business: {page.businessName ?? "Direct / Personal"}</span>
+                                <span>
+                                  Tasks: {page.tasks.length > 0 ? page.tasks.join(", ") : "None"}
+                                </span>
+                              </div>
+                              {(!page.generalReady || !page.leadAdsEligible) && (
+                                <p className="text-[11px] text-amber-700 dark:text-amber-400">
+                                  {page.leadAdsEligibilityReason ?? page.generalReadinessReason}
+                                </p>
+                              )}
                             </div>
-                            <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5">
-                              {page.category && <span>Category: {page.category}</span>}
-                              <span>Business: {page.businessName ?? "Direct / Personal"}</span>
-                              <span>Tasks: {page.tasks.length > 0 ? page.tasks.join(", ") : "None"}</span>
-                            </div>
-                            {(!page.generalReady || !page.leadAdsEligible) && (
-                              <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                                {page.leadAdsEligibilityReason ?? page.generalReadinessReason}
-                              </p>
+                          </label>
+
+                          <div className="flex flex-wrap items-center gap-1.5 sm:justify-end shrink-0">
+                            <Badge
+                              variant={page.generalReady ? "secondary" : "destructive"}
+                              className="text-[10px]"
+                            >
+                              {page.generalReady ? "General: Ready" : "General: Not Ready"}
+                            </Badge>
+                            <Badge
+                              className={`text-[10px] ${
+                                page.leadAdsEligible
+                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
+                                  : "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30"
+                              }`}
+                            >
+                              {page.leadAdsEligible
+                                ? "Lead Ads: Eligible"
+                                : "Lead Ads: Ineligible"}
+                            </Badge>
+                            {isPersistedConnected && (
+                              <Badge className={`text-[10px] ${webhookBadge.className}`}>
+                                {webhookBadge.label}
+                              </Badge>
                             )}
                           </div>
                         </div>
 
-                        <div className="flex flex-wrap items-center gap-1.5 sm:justify-end shrink-0">
-                          <Badge
-                            variant={page.generalReady ? "secondary" : "destructive"}
-                            className="text-[10px]"
-                          >
-                            {page.generalReady ? "General: Ready" : "General: Not Ready"}
-                          </Badge>
-                          <Badge
-                            className={`text-[10px] ${
-                              page.leadAdsEligible
-                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
-                                : "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30"
-                            }`}
-                          >
-                            {page.leadAdsEligible ? "Lead Ads: Eligible" : "Lead Ads: Ineligible"}
-                          </Badge>
-                        </div>
-                      </label>
+                        {isPersistedConnected ? (
+                          <div className="pl-7 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-border/40 pt-2">
+                            <div className="text-[11px] text-muted-foreground space-y-1">
+                              <div>
+                                Leadgen subscription{" "}
+                                {page.webhookSubscription?.checkedAt
+                                  ? `last checked ${new Date(
+                                      page.webhookSubscription.checkedAt
+                                    ).toLocaleString("en-IN", {
+                                      day: "2-digit",
+                                      month: "short",
+                                      hour: "2-digit",
+                                      minute: "2-digit",
+                                    })}`
+                                  : "not yet verified"}
+                                .
+                              </div>
+                              {feedback && (
+                                <div
+                                  className={`flex flex-wrap items-center gap-2 ${
+                                    feedback.type === "error"
+                                      ? "text-destructive"
+                                      : "text-emerald-700 dark:text-emerald-400"
+                                  }`}
+                                >
+                                  <span>{feedback.message}</span>
+                                  {feedback.errorCode === "META_TOKEN_EXPIRED" && (
+                                    <a
+                                      href="/api/integrations/meta/connect"
+                                      className="underline font-medium"
+                                    >
+                                      Reconnect Meta
+                                    </a>
+                                  )}
+                                </div>
+                              )}
+                              {persistedSubError && (
+                                <div className="text-destructive">{persistedSubError}</div>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-2 shrink-0">
+                              {subStatus === "subscribed" ? (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 text-[11px] gap-1 text-destructive hover:text-destructive"
+                                  disabled={Boolean(activeAction) || isSaving}
+                                  onClick={() =>
+                                    void handlePageWebhookAction(page.externalId, "unsubscribe")
+                                  }
+                                >
+                                  <BellOff className="h-3 w-3" />
+                                  <span>
+                                    {activeAction === "unsubscribe"
+                                      ? "Unsubscribing..."
+                                      : "Unsubscribe"}
+                                  </span>
+                                </Button>
+                              ) : (
+                                <Button
+                                  type="button"
+                                  variant="outline"
+                                  size="sm"
+                                  className="h-7 text-[11px] gap-1"
+                                  disabled={Boolean(activeAction) || isSaving}
+                                  onClick={() =>
+                                    void handlePageWebhookAction(page.externalId, "subscribe")
+                                  }
+                                >
+                                  <Bell className="h-3 w-3" />
+                                  <span>
+                                    {activeAction === "subscribe"
+                                      ? "Subscribing..."
+                                      : "Subscribe"}
+                                  </span>
+                                </Button>
+                              )}
+
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="h-7 text-[11px] gap-1"
+                                disabled={Boolean(activeAction) || isSaving}
+                                onClick={() =>
+                                  void handlePageWebhookAction(page.externalId, "verify")
+                                }
+                              >
+                                <ShieldCheck
+                                  className={`h-3 w-3 ${
+                                    activeAction === "verify" ? "animate-pulse" : ""
+                                  }`}
+                                />
+                                <span>
+                                  {activeAction === "verify" ? "Verifying..." : "Verify"}
+                                </span>
+                              </Button>
+                            </div>
+                          </div>
+                        ) : checked && selectable ? (
+                          <div className="pl-7 text-[11px] text-muted-foreground">
+                            Save connected assets to manage webhook subscription for this Page.
+                          </div>
+                        ) : null}
+                      </div>
                     );
                   })}
                 </div>

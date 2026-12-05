@@ -18,19 +18,37 @@ export function buildAppSecretProof(accessToken: string, appSecret: string): str
   return crypto.createHmac("sha256", appSecret).update(accessToken, "utf8").digest("hex");
 }
 
+/**
+ * Builds a versioned Meta Graph API URL with query parameters.
+ */
+export function buildMetaGraphUrl(
+  graphApiVersion: string,
+  path: string,
+  params?: Record<string, string>
+): string {
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  const base = `${META_GRAPH_API_BASE_URL}/${graphApiVersion}${normalizedPath}`;
+  if (!params || Object.keys(params).length === 0) {
+    return base;
+  }
+  const queryParams = new URLSearchParams(params);
+  return `${base}?${queryParams.toString()}`;
+}
+
 export interface FetchMetaGraphOptions {
   allowRetry: boolean;
   operation: string;
 }
 
-/**
- * Executes a GET request to Meta Graph API with timeout, controlled retry,
- * token-revocation detection (code 190), and strict log sanitization.
- */
-export async function fetchMetaGraphJson<T>(
+interface ExecuteMetaGraphOptions extends FetchMetaGraphOptions {
+  method: "GET" | "POST" | "DELETE";
+  body?: URLSearchParams;
+}
+
+async function executeMetaGraphRequest<T>(
   url: string,
   schema: z.ZodType<T>,
-  options: FetchMetaGraphOptions
+  options: ExecuteMetaGraphOptions
 ): Promise<T> {
   const maxAttempts = options.allowRetry ? 2 : 1;
   const safePath = sanitizeUrlForLog(url);
@@ -38,10 +56,16 @@ export async function fetchMetaGraphJson<T>(
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
+      const headers: Record<string, string> = { Accept: "application/json" };
+      if (options.body) {
+        headers["Content-Type"] = "application/x-www-form-urlencoded";
+      }
+
       const response = await fetch(url, {
-        method: "GET",
+        method: options.method,
         signal: AbortSignal.timeout(META_GRAPH_API_TIMEOUT_MS),
-        headers: { Accept: "application/json" },
+        headers,
+        body: options.body ? options.body.toString() : undefined,
       });
 
       const body = (await response.json().catch(() => null)) as
@@ -127,6 +151,41 @@ export async function fetchMetaGraphJson<T>(
     504,
     "META_GRAPH_API_TIMEOUT"
   );
+}
+
+/**
+ * Executes a GET request to Meta Graph API with timeout, controlled retry,
+ * token-revocation detection (code 190), and strict log sanitization.
+ */
+export async function fetchMetaGraphJson<T>(
+  url: string,
+  schema: z.ZodType<T>,
+  options: FetchMetaGraphOptions
+): Promise<T> {
+  return executeMetaGraphRequest(url, schema, {
+    ...options,
+    method: "GET",
+  });
+}
+
+/**
+ * Executes a POST or DELETE request to Meta Graph API without blind retries.
+ */
+export async function mutateMetaGraphJson<T>(
+  url: string,
+  schema: z.ZodType<T>,
+  options: {
+    method: "POST" | "DELETE";
+    operation: string;
+    body?: URLSearchParams;
+  }
+): Promise<T> {
+  return executeMetaGraphRequest(url, schema, {
+    method: options.method,
+    operation: options.operation,
+    body: options.body,
+    allowRetry: false,
+  });
 }
 
 export interface FetchMetaPaginatedInput {
