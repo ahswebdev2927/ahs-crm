@@ -9,9 +9,14 @@ import {
   getPlatformConnectionsList,
 } from "../services/advertising-ui.service";
 import {
-  getCampaignAssignmentRules,
+  getScopedAssignmentRules,
   configureCampaignAssignments,
+  type AssignmentTarget,
 } from "../services/lead-assignment.service";
+import {
+  getMetaAdvertisingHierarchy,
+  getMetaSyncStatus,
+} from "../services/meta-sync.service";
 import {
   incomingLeadQuerySchema,
   saveCampaignAssignmentSchema,
@@ -40,9 +45,21 @@ export async function getEligibleRepsAction() {
   return await getEligibleSalesReps();
 }
 
-export async function getAssignmentRulesAction(campaignId?: string | null) {
+export async function getAssignmentRulesAction(
+  target?: string | null | AssignmentTarget
+) {
   await checkPermission("advertising:view");
-  return await getCampaignAssignmentRules(campaignId);
+  return await getScopedAssignmentRules(target);
+}
+
+export async function getAdvertisingHierarchyAction() {
+  await checkPermission("advertising:view");
+  const scope = { ownershipType: "ahs" as const, customerId: null };
+  const [hierarchy, syncStatus] = await Promise.all([
+    getMetaAdvertisingHierarchy(scope),
+    getMetaSyncStatus(scope),
+  ]);
+  return { hierarchy, syncStatus };
 }
 
 export async function saveAssignmentRulesAction(input: SaveCampaignAssignmentInput) {

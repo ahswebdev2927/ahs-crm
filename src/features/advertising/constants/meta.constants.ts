@@ -89,3 +89,26 @@ export type MetaConditionalScope = (typeof META_CONDITIONAL_SCOPES)[number];
 export function getMetaGraphApiVersion(): string {
   return process.env.META_GRAPH_API_VERSION?.trim() || META_DEFAULT_GRAPH_API_VERSION;
 }
+
+/**
+ * Phase 2.4 Metadata Synchronization constants.
+ */
+export const META_SYNC_JOB_TYPE = "meta_metadata_sync";
+export const META_SYNC_LEASE_TTL_MS = 5 * 60_000;
+export const META_SYNC_PAGE_LIMIT = 100;
+export const META_SYNC_MAX_PAGES = 20;
+
+export const META_SYNC_RATE_LIMIT = {
+  KEY: "meta_metadata_sync",
+  LIMIT: 10,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const META_CAMPAIGN_FIELDS =
+  "id,name,status,effective_status,objective,daily_budget,lifetime_budget,start_time,stop_time";
+export const META_ADSET_FIELDS =
+  "id,name,status,effective_status,campaign_id,optimization_goal,billing_event";
+export const META_AD_FIELDS =
+  "id,name,status,effective_status,adset_id,campaign_id,creative{id,object_story_spec}";
+export const META_LEAD_FORM_FIELDS =
+  "id,name,status,locale,leads_count,questions,created_time";

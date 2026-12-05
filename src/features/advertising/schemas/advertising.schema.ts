@@ -37,11 +37,38 @@ export const singleAssignmentRuleSchema = z.object({
   isActive: z.boolean().default(true),
 });
 
+export const assignmentModeEnum = z.enum(["inherit", "override"]);
+
 export const saveCampaignAssignmentSchema = z.object({
   campaignId: z.string().trim().nullable().optional(),
+  adId: z.string().trim().nullable().optional(),
+  mode: assignmentModeEnum.default("override"),
   method: assignmentMethodEnum,
   rules: z.array(singleAssignmentRuleSchema).default([]),
 }).superRefine((data, ctx) => {
+  const hasCampaign = Boolean(data.campaignId);
+  const hasAd = Boolean(data.adId);
+
+  if (hasCampaign && hasAd) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["adId"],
+      message: "Assignment rules cannot target both a campaign and an ad simultaneously.",
+    });
+    return;
+  }
+
+  if (data.mode === "inherit") {
+    if (!hasCampaign && !hasAd) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["mode"],
+        message: "Global default assignment rules cannot inherit from a parent.",
+      });
+    }
+    return;
+  }
+
   if (data.method === "percentage") {
     const activeRules = data.rules.filter((r) => r.isActive);
     if (activeRules.length === 0) {
@@ -67,7 +94,7 @@ export const saveCampaignAssignmentSchema = z.object({
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["rules"],
-        message: "Each salesperson can only have one allocation rule per campaign.",
+        message: "Each salesperson can only have one allocation rule per target.",
       });
     }
   } else if (data.method === "single") {
@@ -104,6 +131,6 @@ export const platformConnectionInputSchema = z.object({
 
 export type NormalizedLeadInput = z.infer<typeof normalizedLeadSchema>;
 export type SingleAssignmentRuleInput = z.infer<typeof singleAssignmentRuleSchema>;
-export type SaveCampaignAssignmentInput = z.infer<typeof saveCampaignAssignmentSchema>;
+export type SaveCampaignAssignmentInput = z.input<typeof saveCampaignAssignmentSchema>;
 export type IncomingLeadQueryInput = z.infer<typeof incomingLeadQuerySchema>;
 export type PlatformConnectionInput = z.infer<typeof platformConnectionInputSchema>;

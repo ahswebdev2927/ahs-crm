@@ -76,8 +76,9 @@ export interface IntakeOptions {
 export interface CampaignAssignmentRuleItem {
   id: string;
   campaignId: string | null;
+  adId?: string | null;
   method: AssignmentMethod;
-  userId: string;
+  userId: string | null;
   allocatedPercentage: number;
   assignedCount: number;
   isActive: boolean;

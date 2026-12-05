@@ -276,17 +276,25 @@ export function MetaAssetsManager({
           </div>
         </div>
 
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          className="text-xs gap-1.5 shrink-0"
-          onClick={() => void loadDiscovery()}
-          disabled={isLoading || isSaving}
-        >
-          <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
-          <span>Refresh Discovery</span>
-        </Button>
+        <div className="flex items-center gap-2 shrink-0">
+          <Link href="/advertising/campaigns">
+            <Button variant="outline" size="sm" className="text-xs gap-1.5">
+              <span>Campaigns & Sync</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </Button>
+          </Link>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="text-xs gap-1.5 shrink-0"
+            onClick={() => void loadDiscovery()}
+            disabled={isLoading || isSaving}
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
+            <span>Refresh Discovery</span>
+          </Button>
+        </div>
       </div>
 
       {/* Feedback & Safeguard Alerts */}

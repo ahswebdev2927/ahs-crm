@@ -111,11 +111,13 @@ export const adCampaigns = sqliteTable(
     externalCampaignId: text("external_campaign_id").notNull(),
     name: text("name").notNull(),
     status: text("status").notNull().default("ACTIVE"),
+    effectiveStatus: text("effective_status"),
     objective: text("objective"),
     dailyBudgetPaise: integer("daily_budget_paise"),
     lifetimeBudgetPaise: integer("lifetime_budget_paise"),
     startTime: integer("start_time", { mode: "timestamp_ms" }),
     stopTime: integer("stop_time", { mode: "timestamp_ms" }),
+    metadata: text("metadata"), // JSON stringified provider metadata
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(strftime('%s', 'now') * 1000)`),
@@ -127,6 +129,9 @@ export const adCampaigns = sqliteTable(
     index("ad_campaigns_account_id_idx").on(t.accountId),
     index("ad_campaigns_platform_external_idx").on(t.platform, t.externalCampaignId),
     index("ad_campaigns_status_idx").on(t.status),
+    uniqueIndex("ad_campaigns_account_platform_ext_uidx")
+      .on(t.accountId, t.platform, t.externalCampaignId)
+      .where(sql`${t.accountId} IS NOT NULL`),
   ]
 );
 
@@ -143,6 +148,8 @@ export const adAdGroups = sqliteTable(
     externalAdGroupId: text("external_ad_group_id").notNull(),
     name: text("name").notNull(),
     status: text("status").notNull().default("ACTIVE"),
+    effectiveStatus: text("effective_status"),
+    metadata: text("metadata"), // JSON stringified provider metadata
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(strftime('%s', 'now') * 1000)`),
@@ -153,6 +160,7 @@ export const adAdGroups = sqliteTable(
   (t) => [
     index("ad_ad_groups_campaign_id_idx").on(t.campaignId),
     index("ad_ad_groups_external_id_idx").on(t.externalAdGroupId),
+    uniqueIndex("ad_ad_groups_campaign_ext_uidx").on(t.campaignId, t.externalAdGroupId),
   ]
 );
 
@@ -166,9 +174,12 @@ export const adAds = sqliteTable(
     adGroupId: text("ad_group_id")
       .notNull()
       .references(() => adAdGroups.id, { onDelete: "cascade" }),
+    leadFormId: text("lead_form_id").references(() => adLeadForms.id, { onDelete: "set null" }),
     externalAdId: text("external_ad_id").notNull(),
     name: text("name").notNull(),
     status: text("status").notNull().default("ACTIVE"),
+    effectiveStatus: text("effective_status"),
+    metadata: text("metadata"), // JSON stringified provider metadata (e.g. creativeId, externalFormId)
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(strftime('%s', 'now') * 1000)`),
@@ -178,7 +189,9 @@ export const adAds = sqliteTable(
   },
   (t) => [
     index("ad_ads_ad_group_id_idx").on(t.adGroupId),
+    index("ad_ads_lead_form_id_idx").on(t.leadFormId),
     index("ad_ads_external_id_idx").on(t.externalAdId),
+    uniqueIndex("ad_ads_ad_group_ext_uidx").on(t.adGroupId, t.externalAdId),
   ]
 );
 
@@ -194,7 +207,9 @@ export const adLeadForms = sqliteTable(
     externalFormId: text("external_form_id").notNull(),
     name: text("name").notNull(),
     status: text("status").notNull().default("ACTIVE"),
+    locale: text("locale"),
     fieldMapping: text("field_mapping"), // JSON mapping provider fields to CRM lead properties
+    metadata: text("metadata"), // JSON stringified form questions, leadsCount, createdTime
     createdAt: integer("created_at", { mode: "timestamp_ms" })
       .notNull()
       .default(sql`(strftime('%s', 'now') * 1000)`),
@@ -205,6 +220,9 @@ export const adLeadForms = sqliteTable(
   (t) => [
     index("ad_lead_forms_account_id_idx").on(t.accountId),
     index("ad_lead_forms_external_id_idx").on(t.platform, t.externalFormId),
+    uniqueIndex("ad_lead_forms_account_platform_ext_uidx")
+      .on(t.accountId, t.platform, t.externalFormId)
+      .where(sql`${t.accountId} IS NOT NULL`),
   ]
 );
 
@@ -280,6 +298,9 @@ export const adSyncJobs = sqliteTable(
     status: text("status", { enum: ["pending", "running", "completed", "failed", "retrying"] })
       .notNull()
       .default("pending"),
+    lockOwnerId: text("lock_owner_id"),
+    heartbeatAt: integer("heartbeat_at", { mode: "timestamp_ms" }),
+    leaseExpiresAt: integer("lease_expires_at", { mode: "timestamp_ms" }),
     retryCount: integer("retry_count").notNull().default(0),
     errorMessage: text("error_message"),
     metadata: text("metadata"), // JSON
@@ -295,6 +316,9 @@ export const adSyncJobs = sqliteTable(
   (t) => [
     index("ad_sync_jobs_platform_status_idx").on(t.platform, t.status),
     index("ad_sync_jobs_created_at_idx").on(t.createdAt),
+    uniqueIndex("ad_sync_jobs_running_lock_uidx")
+      .on(t.platform, t.jobType)
+      .where(sql`${t.status} = 'running'`),
   ]
 );
 
@@ -331,12 +355,11 @@ export const adCampaignAssignments = sqliteTable(
   {
     id: text("id").primaryKey(), // UUID
     campaignId: text("campaign_id").references(() => adCampaigns.id, { onDelete: "cascade" }),
+    adId: text("ad_id").references(() => adAds.id, { onDelete: "cascade" }),
     method: text("method", { enum: ["single", "percentage", "manual", "unassigned"] })
       .notNull()
       .default("percentage"),
-    userId: text("user_id")
-      .notNull()
-      .references(() => users.id, { onDelete: "cascade" }),
+    userId: text("user_id").references(() => users.id, { onDelete: "cascade" }),
     allocatedPercentage: integer("allocated_percentage").notNull().default(0),
     assignedCount: integer("assigned_count").notNull().default(0),
     isActive: integer("is_active", { mode: "boolean" }).notNull().default(true),
@@ -349,8 +372,13 @@ export const adCampaignAssignments = sqliteTable(
   },
   (t) => [
     index("ad_campaign_assignments_campaign_id_idx").on(t.campaignId),
+    index("ad_campaign_assignments_ad_id_idx").on(t.adId),
     index("ad_campaign_assignments_user_id_idx").on(t.userId),
     index("ad_campaign_assignments_active_idx").on(t.isActive),
+    check(
+      "ad_campaign_assignments_scope_chk",
+      sql`NOT (${t.campaignId} IS NOT NULL AND ${t.adId} IS NOT NULL)`
+    ),
   ]
 );
 
@@ -472,17 +500,26 @@ export const adAdGroupsRelations = relations(adAdGroups, ({ one, many }) => ({
   ads: many(adAds),
 }));
 
-export const adAdsRelations = relations(adAds, ({ one }) => ({
+export const adAdsRelations = relations(adAds, ({ one, many }) => ({
   adGroup: one(adAdGroups, {
     fields: [adAds.adGroupId],
     references: [adAdGroups.id],
   }),
+  leadForm: one(adLeadForms, {
+    fields: [adAds.leadFormId],
+    references: [adLeadForms.id],
+  }),
+  assignments: many(adCampaignAssignments),
 }));
 
 export const adCampaignAssignmentsRelations = relations(adCampaignAssignments, ({ one }) => ({
   campaign: one(adCampaigns, {
     fields: [adCampaignAssignments.campaignId],
     references: [adCampaigns.id],
+  }),
+  ad: one(adAds, {
+    fields: [adCampaignAssignments.adId],
+    references: [adAds.id],
   }),
   user: one(users, {
     fields: [adCampaignAssignments.userId],
