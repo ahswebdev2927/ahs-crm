@@ -23,6 +23,7 @@ import {
 import { encryptSecret } from "../utils/encryption";
 import {
   META_CONFIGURED_SCOPES,
+  META_LEAD_PROCESSING_JOB_TYPE,
   META_LEAD_RETRIEVAL_JOB_TYPE,
 } from "../constants/meta.constants";
 import { SYNC_JOB_CONFIG } from "../constants";
@@ -97,7 +98,10 @@ async function cleanupFixtures() {
     .where(
       and(
         eq(adSyncJobs.platform, "meta"),
-        eq(adSyncJobs.jobType, META_LEAD_RETRIEVAL_JOB_TYPE)
+        inArray(adSyncJobs.jobType, [
+          META_LEAD_RETRIEVAL_JOB_TYPE,
+          META_LEAD_PROCESSING_JOB_TYPE,
+        ])
       )
     );
 
@@ -372,6 +376,7 @@ describe("Phase 2.6 — Comprehensive Mock-Based Meta Lead Retrieval Integration
     const summary = await processPendingMetaLeadRetrievalJobs({
       limit: 10,
       triggeredByUserId: TEST_USER_ID,
+      autoProcess: false,
     });
     assert.equal(summary.claimed, 4);
     assert.equal(summary.succeeded, 4);
@@ -453,10 +458,14 @@ describe("Phase 2.6 — Comprehensive Mock-Based Meta Lead Retrieval Integration
       body: SYNTHETIC_META_LEADS.complete,
     });
 
-    const again = await retrieveAndStageSingleMetaLead(TEST_USER_ID, {
-      leadgenId: SYNTHETIC_META_LEADS.complete.id,
-      pageExternalId: TEST_PAGE_ID,
-    });
+    const again = await retrieveAndStageSingleMetaLead(
+      TEST_USER_ID,
+      {
+        leadgenId: SYNTHETIC_META_LEADS.complete.id,
+        pageExternalId: TEST_PAGE_ID,
+      },
+      { autoProcess: false }
+    );
     assert.equal(again.created, false);
 
     const rows = await db
@@ -612,7 +621,10 @@ describe("Phase 2.6 — Comprehensive Mock-Based Meta Lead Retrieval Integration
       body: { error: { message: "Unsupported get request", code: 100 } },
     });
 
-    const summary = await processPendingMetaLeadRetrievalJobs({ limit: 10 });
+    const summary = await processPendingMetaLeadRetrievalJobs({
+      limit: 10,
+      autoProcess: false,
+    });
     assert.equal(summary.claimed, 5);
     assert.equal(summary.retried, 1);
     assert.equal(summary.failed, 4);
@@ -702,8 +714,8 @@ describe("Phase 2.6 — Comprehensive Mock-Based Meta Lead Retrieval Integration
 
     // Launch two workers concurrently
     const [w1, w2] = await Promise.all([
-      processPendingMetaLeadRetrievalJobs({ limit: 10 }),
-      processPendingMetaLeadRetrievalJobs({ limit: 10 }),
+      processPendingMetaLeadRetrievalJobs({ limit: 10, autoProcess: false }),
+      processPendingMetaLeadRetrievalJobs({ limit: 10, autoProcess: false }),
     ]);
 
     assert.equal(w1.succeeded + w2.succeeded, 3);

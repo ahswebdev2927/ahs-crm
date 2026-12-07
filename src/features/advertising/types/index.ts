@@ -66,6 +66,7 @@ export interface IntakeOptions {
   connectionId?: string | null;
   accountId?: string | null;
   campaignId?: string | null;
+  adId?: string | null;
   externalLeadId?: string | null;
   sourceLabel?: string | null;
   creatorId?: string | null;

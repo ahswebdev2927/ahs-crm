@@ -156,3 +156,18 @@ export const META_LEAD_RETRIEVAL_RATE_LIMIT = {
 } as const;
 
 export const META_TRANSIENT_GRAPH_ERROR_CODES = new Set<number>([1, 2, 4, 17, 32, 341, 613]);
+
+/**
+ * Phase 2.7 Meta Lead Processing & CRM Integration constants.
+ */
+export const META_LEAD_PROCESSING_JOB_TYPE = "meta_lead_processing";
+export const META_LEAD_PROCESSING_LEASE_TTL_MS = 5 * 60_000;
+export const META_LEAD_PROCESSING_BATCH_LIMIT = 25;
+export const META_LEAD_PROCESSING_MAX_BATCH_LIMIT = 100;
+export const META_LEAD_PROCESSING_MAX_RETRIES = 5;
+
+export const META_LEAD_PROCESSING_RATE_LIMIT = {
+  KEY: "meta_lead_processing",
+  LIMIT: 20,
+  WINDOW_MS: 60_000,
+} as const;

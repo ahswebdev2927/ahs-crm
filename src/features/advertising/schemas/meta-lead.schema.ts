@@ -1,5 +1,10 @@
 import { z } from "zod";
-import { META_LEAD_RETRIEVAL_BATCH_LIMIT, META_LEAD_RETRIEVAL_MAX_BATCH_LIMIT } from "../constants/meta.constants";
+import {
+  META_LEAD_RETRIEVAL_BATCH_LIMIT,
+  META_LEAD_RETRIEVAL_MAX_BATCH_LIMIT,
+  META_LEAD_PROCESSING_BATCH_LIMIT,
+  META_LEAD_PROCESSING_MAX_BATCH_LIMIT,
+} from "../constants/meta.constants";
 
 const metaIdStringSchema = z
   .union([z.string(), z.number()])
@@ -106,3 +111,46 @@ export const metaIncomingLeadsQuerySchema = z.object({
 });
 
 export type MetaIncomingLeadsQuery = z.infer<typeof metaIncomingLeadsQuerySchema>;
+
+/**
+ * Metadata stored on ad_sync_jobs for jobType = 'meta_lead_processing'.
+ */
+export const metaLeadProcessingJobMetadataSchema = z
+  .object({
+    incomingLeadId: z.string().trim().min(1),
+    connectionId: z.string().trim().nullable().optional(),
+    accountId: z.string().trim().nullable().optional(),
+    externalLeadId: metaIdStringSchema.nullable().optional(),
+    nextRetryAt: z.number().int().nonnegative().nullable().optional(),
+    lastErrorCode: z.string().trim().nullable().optional(),
+  })
+  .passthrough();
+
+export type MetaLeadProcessingJobMetadata = z.infer<typeof metaLeadProcessingJobMetadataSchema>;
+
+/**
+ * Request body for POST /api/integrations/meta/leads/process.
+ */
+export const metaLeadProcessRequestSchema = z
+  .object({
+    mode: z.enum(["process_pending", "process_single"]).default("process_pending"),
+    incomingLeadId: z.string().trim().min(1).optional(),
+    allowRetryStatuses: z.boolean().default(true),
+    limit: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(META_LEAD_PROCESSING_MAX_BATCH_LIMIT)
+      .default(META_LEAD_PROCESSING_BATCH_LIMIT),
+  })
+  .superRefine((data, ctx) => {
+    if (data.mode === "process_single" && !data.incomingLeadId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["incomingLeadId"],
+        message: "incomingLeadId is required when mode is 'process_single'.",
+      });
+    }
+  });
+
+export type MetaLeadProcessRequest = z.infer<typeof metaLeadProcessRequestSchema>;

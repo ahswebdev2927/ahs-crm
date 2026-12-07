@@ -1,5 +1,5 @@
 import { db, type DbExecutor } from "@/db";
-import { eq, and, or, sql, ne, inArray } from "drizzle-orm";
+import { eq, and, sql, ne, inArray } from "drizzle-orm";
 import { leads, adIncomingLeads } from "@/db/schema";
 import type { AdvertisingPlatform, NormalizedLead, DuplicateCheckResult } from "../types";
 
@@ -62,7 +62,7 @@ export async function buildBatchDuplicateContext(params: {
     const rows = await db
       .select({ id: leads.id, name: leads.name, phone: leads.phone })
       .from(leads)
-      .where(inArray(leads.phone, chunk));
+      .where(and(ne(leads.status, "deleted"), inArray(leads.phone, chunk)));
 
     for (const row of rows) {
       if (!row.phone) continue;
@@ -81,7 +81,7 @@ export async function buildBatchDuplicateContext(params: {
     const rows = await db
       .select({ id: leads.id, name: leads.name, email: leads.email })
       .from(leads)
-      .where(inArray(sql`lower(${leads.email})`, chunk));
+      .where(and(ne(leads.status, "deleted"), inArray(sql`lower(${leads.email})`, chunk)));
 
     for (const row of rows) {
       if (!row.email) continue;
@@ -223,31 +223,25 @@ export async function checkDuplicate(
     }
   }
 
-  // Check 2: Match against existing CRM Leads by Phone
+  // Check 2: Match against existing CRM Leads by Phone (excluding soft-deleted CRM leads)
   if (lead.phone && lead.phone.trim() !== "") {
-    const normalizedPhone = lead.phone.trim();
+    const variants = buildPhoneVariants(lead.phone);
 
-    // Check exact phone or phone ending with 10 digits
-    const matchedByPhone = await executor
-      .select({ id: leads.id, name: leads.name, phone: leads.phone })
-      .from(leads)
-      .where(
-        or(
-          eq(leads.phone, normalizedPhone),
-          eq(leads.phone, `+91${normalizedPhone}`),
-          eq(leads.phone, `91${normalizedPhone}`),
-          eq(leads.phone, `0${normalizedPhone}`)
-        )
-      )
-      .get();
+    if (variants.length > 0) {
+      const matchedByPhone = await executor
+        .select({ id: leads.id, name: leads.name, phone: leads.phone })
+        .from(leads)
+        .where(and(ne(leads.status, "deleted"), inArray(leads.phone, variants)))
+        .get();
 
-    if (matchedByPhone) {
-      return {
-        isDuplicate: true,
-        type: "contact_match",
-        existingLeadId: matchedByPhone.id,
-        matchedField: "phone",
-      };
+      if (matchedByPhone) {
+        return {
+          isDuplicate: true,
+          type: "contact_match",
+          existingLeadId: matchedByPhone.id,
+          matchedField: "phone",
+        };
+      }
     }
   }
 
@@ -258,7 +252,12 @@ export async function checkDuplicate(
     const matchedByEmail = await executor
       .select({ id: leads.id, name: leads.name, email: leads.email })
       .from(leads)
-      .where(sql`lower(${leads.email}) = ${normalizedEmail}`)
+      .where(
+        and(
+          ne(leads.status, "deleted"),
+          sql`lower(${leads.email}) = ${normalizedEmail}`
+        )
+      )
       .get();
 
     if (matchedByEmail) {

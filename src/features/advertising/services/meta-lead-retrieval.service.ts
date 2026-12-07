@@ -25,6 +25,7 @@ import {
   upsertMetaIncomingLead,
 } from "../repositories/meta-lead-retrieval.repository";
 import { normalizeMetaLeadPayload } from "./lead-normalizer.service";
+import { processPendingMetaLeadProcessingJobs } from "./meta-lead-processing.service";
 import { getMetaWebhookEnvConfig } from "./meta-webhook.service";
 import type { NormalizedLead } from "../types";
 
@@ -168,6 +169,7 @@ export async function retrieveAndNormalizeMetaLead(params: {
 export async function processPendingMetaLeadRetrievalJobs(options?: {
   limit?: number;
   triggeredByUserId?: string;
+  autoProcess?: boolean;
 }): Promise<ProcessMetaLeadJobsSummary> {
   const limit = Math.max(1, options?.limit ?? META_LEAD_RETRIEVAL_BATCH_LIMIT);
   const lockOwnerId = `meta-lead-worker:${crypto.randomUUID()}`;
@@ -316,6 +318,15 @@ export async function processPendingMetaLeadRetrievalJobs(options?: {
     });
   }
 
+  if (summary.succeeded > 0 && options?.autoProcess !== false) {
+    await processPendingMetaLeadProcessingJobs({
+      limit: summary.succeeded,
+      triggeredByUserId: options?.triggeredByUserId,
+    }).catch((err) => {
+      logger.warn({ err }, "Post-retrieval Meta lead processing dispatch failed");
+    });
+  }
+
   return summary;
 }
 
@@ -324,7 +335,8 @@ export async function processPendingMetaLeadRetrievalJobs(options?: {
  */
 export async function retrieveAndStageSingleMetaLead(
   userId: string,
-  input: { leadgenId: string; pageExternalId: string }
+  input: { leadgenId: string; pageExternalId: string },
+  options?: { autoProcess?: boolean }
 ) {
   const retrieved = await retrieveAndNormalizeMetaLead({
     leadgenId: input.leadgenId,
@@ -352,6 +364,18 @@ export async function retrieveAndStageSingleMetaLead(
       hasFormId: Boolean(retrieved.internalFormId),
     },
   });
+
+  if (options?.autoProcess !== false) {
+    await processPendingMetaLeadProcessingJobs({
+      limit: 5,
+      triggeredByUserId: userId,
+    }).catch((err) => {
+      logger.warn(
+        { err, incomingLeadId: staged.incomingLeadId },
+        "Post-fetch Meta lead processing dispatch failed"
+      );
+    });
+  }
 
   return {
     incomingLeadId: staged.incomingLeadId,

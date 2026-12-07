@@ -12,7 +12,9 @@ import {
   adSyncJobs,
   adSyncLogs,
   adWebhookEvents,
+  leads,
 } from "@/db/schema";
+import { enqueueMetaLeadProcessingJob } from "./meta-lead-processing.repository";
 import { SYNC_JOB_CONFIG } from "../constants";
 import { META_LEAD_RETRIEVAL_JOB_TYPE } from "../constants/meta.constants";
 import {
@@ -466,6 +468,15 @@ export async function upsertMetaIncomingLead(input: {
               errorMessage: null,
             })
             .where(eq(adIncomingLeads.id, existing.id));
+          await enqueueMetaLeadProcessingJob(
+            {
+              incomingLeadId: existing.id,
+              connectionId: input.connectionId,
+              accountId: input.accountId,
+              externalLeadId: input.externalLeadId,
+            },
+            tx
+          );
         }
         return { incomingLeadId: existing.id, created: false };
       }
@@ -503,6 +514,15 @@ export async function upsertMetaIncomingLead(input: {
         .returning({ id: adIncomingLeads.id });
 
       if (inserted) {
+        await enqueueMetaLeadProcessingJob(
+          {
+            incomingLeadId: inserted.id,
+            connectionId: input.connectionId,
+            accountId: input.accountId,
+            externalLeadId: input.externalLeadId,
+          },
+          tx
+        );
         return { incomingLeadId: inserted.id, created: true };
       }
 
@@ -641,6 +661,21 @@ export async function persistRetrievedMetaLeadAndFinalizeJob(input: {
       const finalized = updatedJobs.length === 1;
       if (!finalized) {
         return { incomingLeadId, finalized: false };
+      }
+
+      if (
+        incomingLeadId &&
+        (!existingLead || existingLead.status === "pending" || existingLead.status === "failed")
+      ) {
+        await enqueueMetaLeadProcessingJob(
+          {
+            incomingLeadId,
+            connectionId: input.connectionId,
+            accountId: input.accountId,
+            externalLeadId: input.externalLeadId,
+          },
+          tx
+        );
       }
 
       if (input.webhookEventId) {
@@ -783,16 +818,21 @@ export async function listMetaIncomingLeads(query: MetaIncomingLeadsQuery) {
         connectionId: adIncomingLeads.connectionId,
         accountId: adIncomingLeads.accountId,
         campaignId: adIncomingLeads.campaignId,
+        campaignName: adCampaigns.name,
         formId: adIncomingLeads.formId,
         externalLeadId: adIncomingLeads.externalLeadId,
         normalizedPayload: adIncomingLeads.normalizedPayload,
         status: adIncomingLeads.status,
         crmLeadId: adIncomingLeads.crmLeadId,
+        crmLeadName: leads.name,
+        duplicateOfLeadId: adIncomingLeads.duplicateOfLeadId,
         errorMessage: adIncomingLeads.errorMessage,
         processedAt: adIncomingLeads.processedAt,
         createdAt: adIncomingLeads.createdAt,
       })
       .from(adIncomingLeads)
+      .leftJoin(adCampaigns, eq(adIncomingLeads.campaignId, adCampaigns.id))
+      .leftJoin(leads, eq(adIncomingLeads.crmLeadId, leads.id))
       .where(whereClause)
       .orderBy(desc(adIncomingLeads.createdAt))
       .limit(query.limit)
@@ -819,11 +859,14 @@ export async function listMetaIncomingLeads(query: MetaIncomingLeadsQuery) {
         connectionId: row.connectionId,
         accountId: row.accountId,
         campaignId: row.campaignId,
+        campaignName: row.campaignName ?? normalized?.campaignName ?? null,
         formId: row.formId,
         externalLeadId: row.externalLeadId,
         normalizedLead: normalized,
         status: row.status,
         crmLeadId: row.crmLeadId,
+        crmLeadName: row.crmLeadName ?? null,
+        duplicateOfLeadId: row.duplicateOfLeadId,
         errorMessage: row.errorMessage,
         processedAt: row.processedAt,
         createdAt: row.createdAt,

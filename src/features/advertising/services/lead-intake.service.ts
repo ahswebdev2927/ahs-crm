@@ -84,64 +84,123 @@ async function resolveInitialStageId(executor: DbExecutor = db): Promise<number>
   return initialStage?.id ?? DEFAULT_PIPELINE_STAGE_ID;
 }
 
+const STANDARD_META_FIELD_KEYS = new Set([
+  "full_name",
+  "first_name",
+  "last_name",
+  "name",
+  "email",
+  "work_email",
+  "phone_number",
+  "phone",
+  "mobile",
+  "company_name",
+  "company",
+]);
+
+function formatLeadNotesWithCustomFields(normalizedLead: NormalizedLead): string | null {
+  const parts: string[] = [];
+  if (normalizedLead.notes && normalizedLead.notes.trim() !== "") {
+    parts.push(normalizedLead.notes.trim());
+  }
+
+  const customFields = normalizedLead.customFields;
+  if (customFields && typeof customFields === "object") {
+    const fieldLines: string[] = [];
+    const fieldData = Array.isArray((customFields as { fieldData?: unknown }).fieldData)
+      ? ((customFields as { fieldData: Array<{ name?: string; values?: string[] }> }).fieldData)
+      : null;
+
+    if (fieldData) {
+      for (const item of fieldData) {
+        const key = typeof item?.name === "string" ? item.name.trim() : "";
+        if (!key || STANDARD_META_FIELD_KEYS.has(key.toLowerCase())) continue;
+        const values = Array.isArray(item.values)
+          ? item.values.map((v) => String(v).trim()).filter(Boolean)
+          : [];
+        if (values.length > 0) {
+          fieldLines.push(`- ${key}: ${values.join(", ")}`);
+        }
+      }
+    }
+
+    if (fieldLines.length > 0) {
+      parts.push(`Form Responses:\n${fieldLines.join("\n")}`);
+    }
+  }
+
+  return parts.length > 0 ? parts.join("\n\n") : null;
+}
+
+function buildSourceLabel(
+  normalizedLead: NormalizedLead,
+  platform: IntakeOptions["platform"],
+  optionsSourceLabel?: string | null,
+  rawSource?: string | null
+): string {
+  const platformPrefix =
+    platform === "meta"
+      ? "Meta Ads"
+      : platform === "google"
+        ? "Google Ads"
+        : platform.toUpperCase();
+
+  return (
+    optionsSourceLabel ||
+    rawSource ||
+    (normalizedLead.campaignName
+      ? `${platformPrefix}: ${normalizedLead.campaignName}`
+      : platformPrefix)
+  );
+}
+
+export interface StagedIncomingLeadProcessOptions {
+  incomingLeadId: string;
+  platform: IntakeOptions["platform"];
+  normalizedLead: NormalizedLead;
+  connectionId?: string | null;
+  accountId?: string | null;
+  campaignId?: string | null;
+  adId?: string | null;
+  sourceLabel?: string | null;
+  creatorId?: string | null;
+  rawSource?: string | null;
+  tx?: DbExecutor;
+  deferSideEffects?: boolean;
+  importRowId?: string;
+}
+
 /**
- * Shared Lead Intake Service
- * Central intake pipeline for CSV, Excel, Meta Ads, and Google Ads leads.
+ * Processes an already-staged `ad_incoming_leads` record through deduplication,
+ * 3-tier assignment, canonical CRM lead creation, and activity/audit/notification emission.
  */
-export async function ingestLead(
-  rawPayload: Record<string, unknown>,
-  options: IntakeOptions
+export async function processStagedIncomingLead(
+  options: StagedIncomingLeadProcessOptions
 ): Promise<IntakeResult> {
   const executor: DbExecutor = options.tx ?? db;
   const isExternalTx = Boolean(options.tx);
-  const incomingLeadId = crypto.randomUUID();
+  const { incomingLeadId, normalizedLead } = options;
   const now = new Date();
 
-  // 1. Normalize Lead
-  const normalizedLead: NormalizedLead = normalizeLeadPayload(rawPayload, options.platform);
-
-  // Allow options to override campaign identifiers if provided explicitly
-  if (options.campaignId) normalizedLead.campaignId = options.campaignId;
-  if (options.externalLeadId) normalizedLead.externalLeadId = options.externalLeadId;
-
-  const rawJson = JSON.stringify(rawPayload);
-  const normalizedJson = JSON.stringify(normalizedLead);
-
-  // 2. Insert incoming lead audit record as "pending"
-  await executor.insert(adIncomingLeads).values({
-    id: incomingLeadId,
-    platform: options.platform,
-    connectionId: options.connectionId ?? null,
-    accountId: options.accountId ?? null,
-    campaignId: options.campaignId ?? null,
-    externalLeadId: normalizedLead.externalLeadId ?? null,
-    rawPayload: rawJson,
-    normalizedPayload: normalizedJson,
-    status: "pending",
-    createdAt: now,
-  });
-
-  // 3. Resolve Creator User ID
+  // 1. Resolve Creator User ID
   const creatorId = await resolveCreatorId(options.connectionId, options.creatorId, executor);
 
-  // 4. Duplicate Detection (pass incomingLeadId to exclude self-match)
+  // 2. Duplicate Detection (pass incomingLeadId to exclude self-match)
   const duplicateCheck = await checkDuplicate(normalizedLead, incomingLeadId, executor);
 
   if (duplicateCheck.isDuplicate) {
     const existingCrmLeadId = duplicateCheck.existingLeadId ?? null;
 
-    // Update ad_incoming_leads to duplicate_detected
     await executor
       .update(adIncomingLeads)
       .set({
         status: "duplicate_detected",
         duplicateOfLeadId: existingCrmLeadId,
+        errorMessage: null,
         processedAt: now,
       })
       .where(eq(adIncomingLeads.id, incomingLeadId));
 
-    // If an existing CRM lead was matched, append a system activity event to its timeline
-    // Guard against duplicate repeat-inquiry activity for the same logical importRowId
     if (existingCrmLeadId) {
       let alreadyLoggedForRow = false;
       if (options.importRowId) {
@@ -159,7 +218,11 @@ export async function ingestLead(
       }
 
       if (!alreadyLoggedForRow) {
-        const sourceDesc = options.sourceLabel || `${options.platform.toUpperCase()} Lead`;
+        const sourceDesc =
+          options.sourceLabel ||
+          (normalizedLead.campaignName
+            ? `${options.platform.toUpperCase()} (${normalizedLead.campaignName})`
+            : `${options.platform.toUpperCase()} Lead`);
         await logSystemEvent({
           leadId: existingCrmLeadId,
           userId: creatorId,
@@ -188,26 +251,29 @@ export async function ingestLead(
     };
   }
 
-  // 5. Assignment Resolution
-  const resolvedAssignment = await resolveLeadOwner(options.campaignId, executor);
-  const assignedOwnerId = resolvedAssignment.userId; // string or null
+  // 3. 3-Tier Assignment Resolution (Ad Override -> Campaign Rules -> Global Default -> Unassigned)
+  const resolvedAssignment = await resolveLeadOwner(
+    {
+      campaignId: options.campaignId ?? null,
+      adId: options.adId ?? null,
+    },
+    executor
+  );
+  const assignedOwnerId = resolvedAssignment.userId;
 
-  // 6. Stage Resolution
+  // 4. Stage Resolution
   const stageId = await resolveInitialStageId(executor);
 
-  // 7. Compose Source String
-  const rawSource =
-    typeof rawPayload.source === "string" && rawPayload.source.trim() !== ""
-      ? rawPayload.source.trim()
-      : null;
-  const sourceLabel =
-    options.sourceLabel ||
-    rawSource ||
-    (normalizedLead.campaignName
-      ? `${options.platform === "meta" ? "Meta Ads" : options.platform === "google" ? "Google Ads" : options.platform.toUpperCase()}: ${normalizedLead.campaignName}`
-      : `${options.platform === "meta" ? "Meta Ads" : options.platform === "google" ? "Google Ads" : options.platform.toUpperCase()}`);
+  // 5. Compose Source & Notes
+  const sourceLabel = buildSourceLabel(
+    normalizedLead,
+    options.platform,
+    options.sourceLabel,
+    options.rawSource
+  );
+  const composedNotes = formatLeadNotesWithCustomFields(normalizedLead);
 
-  // 8. Create Canonical CRM Lead
+  // 6. Create Canonical CRM Lead
   try {
     const createdLead = await createLeadRecord(
       {
@@ -217,7 +283,7 @@ export async function ingestLead(
         email: normalizedLead.email,
         source: sourceLabel,
         requirements: normalizedLead.requirements,
-        notes: normalizedLead.notes,
+        notes: composedNotes,
         priority: "medium",
         stageId,
         ownerId: assignedOwnerId,
@@ -226,36 +292,41 @@ export async function ingestLead(
       executor
     );
 
-    // 9. Update ad_incoming_leads to processed
+    // 7. Update ad_incoming_leads to processed
     await executor
       .update(adIncomingLeads)
       .set({
         status: "processed",
         crmLeadId: createdLead.id,
+        errorMessage: null,
         processedAt: now,
       })
       .where(eq(adIncomingLeads.id, incomingLeadId));
 
-    // 10. Log System Activity Event on the new lead (participates in tx when provided)
+    // 8. Log System Activity Event on the new lead (participates in tx when provided)
     await logSystemEvent({
       leadId: createdLead.id,
       userId: creatorId,
       type: "lead_created",
       subject: `Lead created from ${sourceLabel}`,
-      description: `Inbound lead captured via ${options.platform}${assignedOwnerId ? ` and assigned` : ` (unassigned)`}`,
+      description: `Inbound lead captured via ${options.platform}${assignedOwnerId ? " and assigned" : " (unassigned)"}`,
       metadata: {
         platform: options.platform,
-        campaignId: options.campaignId,
-        campaignName: normalizedLead.campaignName,
+        campaignId: options.campaignId ?? null,
+        adId: options.adId ?? null,
+        campaignName: normalizedLead.campaignName ?? null,
+        adName: normalizedLead.adName ?? null,
+        formName: normalizedLead.formName ?? null,
+        externalLeadId: normalizedLead.externalLeadId ?? null,
         incomingLeadId,
         assignmentMethod: resolvedAssignment.method,
+        assignmentScope: resolvedAssignment.resolvedScope ?? null,
         ...(options.importRowId ? { importRowId: options.importRowId } : {}),
       },
       tx: options.tx,
     });
 
     const runPostCommitEffects = async () => {
-      // 11. Immutable Security Audit Trail
       await recordAuditLog({
         userId: creatorId,
         action: "lead:created",
@@ -275,7 +346,6 @@ export async function ingestLead(
         logger.warn({ err, leadId: createdLead.id }, "Post-commit audit log failed");
       });
 
-      // 12. Structured Mutation Log
       logBusinessMutation({
         action: "lead:created",
         entity: "leads",
@@ -289,7 +359,6 @@ export async function ingestLead(
         },
       });
 
-      // 13. Notify Assigned Salesperson
       if (assignedOwnerId) {
         await sendNotification({
           recipientId: assignedOwnerId,
@@ -304,7 +373,6 @@ export async function ingestLead(
         });
       }
 
-      // 14. Invalidate Dashboard and Pipeline Caches
       const tagsToInvalidate: string[] = [
         CACHE_TAGS.DASHBOARD_BUSINESS,
         CACHE_TAGS.LEAD_STAGES,
@@ -340,7 +408,7 @@ export async function ingestLead(
     }
 
     const errorMsg = err instanceof Error ? err.message : String(err);
-    logger.error({ err, incomingLeadId, normalizedLead }, "Failed to persist CRM lead record");
+    logger.error({ err, incomingLeadId }, "Failed to persist CRM lead record");
 
     await db
       .update(adIncomingLeads)
@@ -360,6 +428,64 @@ export async function ingestLead(
       error: errorMsg,
     };
   }
+}
+
+/**
+ * Shared Lead Intake Service
+ * Central intake pipeline for CSV, Excel, Meta Ads, and Google Ads leads.
+ */
+export async function ingestLead(
+  rawPayload: Record<string, unknown>,
+  options: IntakeOptions
+): Promise<IntakeResult> {
+  const executor: DbExecutor = options.tx ?? db;
+  const incomingLeadId = crypto.randomUUID();
+  const now = new Date();
+
+  // 1. Normalize Lead
+  const normalizedLead: NormalizedLead = normalizeLeadPayload(rawPayload, options.platform);
+
+  // Allow options to override campaign identifiers if provided explicitly
+  if (options.campaignId) normalizedLead.campaignId = options.campaignId;
+  if (options.externalLeadId) normalizedLead.externalLeadId = options.externalLeadId;
+
+  const rawJson = JSON.stringify(rawPayload);
+  const normalizedJson = JSON.stringify(normalizedLead);
+
+  // 2. Insert incoming lead audit record as "pending"
+  await executor.insert(adIncomingLeads).values({
+    id: incomingLeadId,
+    platform: options.platform,
+    connectionId: options.connectionId ?? null,
+    accountId: options.accountId ?? null,
+    campaignId: options.campaignId ?? null,
+    externalLeadId: normalizedLead.externalLeadId ?? null,
+    rawPayload: rawJson,
+    normalizedPayload: normalizedJson,
+    status: "pending",
+    createdAt: now,
+  });
+
+  const rawSource =
+    typeof rawPayload.source === "string" && rawPayload.source.trim() !== ""
+      ? rawPayload.source.trim()
+      : null;
+
+  return processStagedIncomingLead({
+    incomingLeadId,
+    platform: options.platform,
+    normalizedLead,
+    connectionId: options.connectionId,
+    accountId: options.accountId,
+    campaignId: options.campaignId,
+    adId: options.adId,
+    sourceLabel: options.sourceLabel,
+    creatorId: options.creatorId,
+    rawSource,
+    tx: options.tx,
+    deferSideEffects: options.deferSideEffects,
+    importRowId: options.importRowId,
+  });
 }
 
 /**
