@@ -36,6 +36,8 @@ export interface NormalizedLead {
   adName: string | null;
   formId: string | null;
   formName: string | null;
+  pageId?: string | null;
+  submittedAt?: string | null;
   customFields?: Record<string, unknown>;
 }
 

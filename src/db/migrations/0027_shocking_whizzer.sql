@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX `ad_incoming_leads_platform_ext_lead_uidx` ON `ad_incoming_leads` (`platform`,`external_lead_id`) WHERE "ad_incoming_leads"."external_lead_id" IS NOT NULL;

@@ -28,6 +28,8 @@ export const normalizedLeadSchema = z.object({
   adName: z.string().trim().nullable().optional(),
   formId: z.string().trim().nullable().optional(),
   formName: z.string().trim().nullable().optional(),
+  pageId: z.string().trim().nullable().optional(),
+  submittedAt: z.string().trim().nullable().optional(),
   customFields: z.record(z.unknown()).optional(),
 });
 

@@ -8,6 +8,7 @@ import {
   META_DISCOVERY_PAGE_LIMIT,
   META_GRAPH_API_BASE_URL,
   META_GRAPH_API_TIMEOUT_MS,
+  META_TRANSIENT_GRAPH_ERROR_CODES,
 } from "../../constants/meta.constants";
 import { metaGraphPaginatedResponseSchema } from "../../schemas/meta-discovery.schema";
 
@@ -98,6 +99,14 @@ async function executeMetaGraphRequest<T>(
           continue;
         }
 
+        const isRateLimited =
+          response.status === 429 ||
+          (typeof metaCode === "number" && (metaCode === 4 || metaCode === 17 || metaCode === 32 || metaCode === 613));
+        const isTransient =
+          response.status >= 500 ||
+          isRateLimited ||
+          (typeof metaCode === "number" && META_TRANSIENT_GRAPH_ERROR_CODES.has(metaCode));
+
         logger.warn(
           {
             event: "META_GRAPH_API_ERROR",
@@ -105,14 +114,21 @@ async function executeMetaGraphRequest<T>(
             path: safePath,
             status: response.status,
             metaCode,
+            isTransient,
           },
           `Meta Graph API error during ${options.operation}: ${metaMsg}`
         );
 
+        const errorCode = isRateLimited
+          ? "META_GRAPH_API_RATE_LIMITED"
+          : isTransient
+            ? "META_GRAPH_API_TRANSIENT_ERROR"
+            : "META_GRAPH_API_ERROR";
+
         throw new AppError(
           `Meta API request failed during ${options.operation}.`,
-          502,
-          "META_GRAPH_API_ERROR"
+          isRateLimited ? 429 : 502,
+          errorCode
         );
       }
 

@@ -137,3 +137,22 @@ export const META_WEBHOOK_SUBSCRIPTION_RATE_LIMIT = {
   LIMIT: 30,
   WINDOW_MS: 60_000,
 } as const;
+
+/**
+ * Phase 2.6 Meta Lead Retrieval constants.
+ */
+export const META_LEAD_RETRIEVAL_FIELDS =
+  "id,created_time,field_data,ad_id,ad_name,adset_id,adset_name,campaign_id,campaign_name,form_id,is_organic,platform";
+export const META_LEAD_RETRIEVAL_LEASE_TTL_MS = 2 * 60_000;
+export const META_LEAD_RETRIEVAL_BATCH_LIMIT = 20;
+export const META_LEAD_RETRIEVAL_MAX_BATCH_LIMIT = 50;
+export const META_LEAD_RETRIEVAL_FORM_PAGE_LIMIT = 100;
+export const META_LEAD_RETRIEVAL_FORM_MAX_PAGES = 10;
+
+export const META_LEAD_RETRIEVAL_RATE_LIMIT = {
+  KEY: "meta_lead_retrieval",
+  LIMIT: 20,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const META_TRANSIENT_GRAPH_ERROR_CODES = new Set<number>([1, 2, 4, 17, 32, 341, 613]);

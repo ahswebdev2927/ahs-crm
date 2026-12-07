@@ -256,6 +256,9 @@ export const adIncomingLeads = sqliteTable(
   (t) => [
     index("ad_incoming_leads_platform_status_idx").on(t.platform, t.status),
     index("ad_incoming_leads_external_lead_idx").on(t.platform, t.externalLeadId),
+    uniqueIndex("ad_incoming_leads_platform_ext_lead_uidx")
+      .on(t.platform, t.externalLeadId)
+      .where(sql`${t.externalLeadId} IS NOT NULL`),
     index("ad_incoming_leads_crm_lead_idx").on(t.crmLeadId),
     index("ad_incoming_leads_created_at_idx").on(t.createdAt),
   ]

@@ -1,4 +1,8 @@
 import type { AdvertisingPlatform, NormalizedLead } from "../types";
+import type {
+  MetaGraphLeadFieldDataItem,
+  MetaGraphLeadResponse,
+} from "../schemas/meta-lead.schema";
 import { formatLocationNotes } from "./column-mapping.service";
 
 /**
@@ -146,5 +150,100 @@ export function normalizeLeadPayload(
     formId,
     formName,
     customFields: raw,
+  };
+}
+
+/**
+ * Flattens Meta Lead Ads `field_data` array (`[{ name, values }]`) into a key/value dictionary.
+ */
+export function flattenMetaFieldData(
+  fieldData: MetaGraphLeadFieldDataItem[]
+): Record<string, string> {
+  const flattened: Record<string, string> = {};
+
+  for (const item of fieldData) {
+    const key = item.name.trim();
+    if (!key) continue;
+    const joined = item.values
+      .map((val) => val.trim())
+      .filter((val) => val.length > 0)
+      .join(", ");
+
+    if (joined.length > 0) {
+      flattened[key] = joined;
+      const lowerKey = key.toLowerCase();
+      if (!(lowerKey in flattened)) {
+        flattened[lowerKey] = joined;
+      }
+    }
+  }
+
+  return flattened;
+}
+
+export interface MetaLeadNormalizationHints {
+  pageId?: string | null;
+  formId?: string | null;
+  formName?: string | null;
+  adId?: string | null;
+  adName?: string | null;
+  adGroupId?: string | null;
+  adGroupName?: string | null;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  createdTime?: number | null;
+}
+
+function toIsoTimestamp(createdTime?: string, fallbackUnixSeconds?: number | null): string | null {
+  if (createdTime) {
+    const parsed = new Date(createdTime);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+  if (typeof fallbackUnixSeconds === "number" && Number.isFinite(fallbackUnixSeconds)) {
+    const parsed = new Date(fallbackUnixSeconds * 1000);
+    if (!Number.isNaN(parsed.getTime())) {
+      return parsed.toISOString();
+    }
+  }
+  return null;
+}
+
+/**
+ * Normalizes a Meta Graph API Lead Ads payload (`GET /{leadgen_id}`) into the shared
+ * `NormalizedLead` contract while preserving custom form responses and partial metadata.
+ */
+export function normalizeMetaLeadPayload(
+  rawLead: MetaGraphLeadResponse,
+  hints?: MetaLeadNormalizationHints
+): NormalizedLead {
+  const flatFields = flattenMetaFieldData(rawLead.field_data ?? []);
+  const combinedRaw: Record<string, unknown> = {
+    ...flatFields,
+    id: rawLead.id,
+    external_lead_id: rawLead.id,
+    form_id: rawLead.form_id ?? hints?.formId ?? null,
+    form_name: hints?.formName ?? null,
+    ad_id: rawLead.ad_id ?? hints?.adId ?? null,
+    ad_name: rawLead.ad_name ?? hints?.adName ?? null,
+    adset_id: rawLead.adset_id ?? hints?.adGroupId ?? null,
+    adset_name: rawLead.adset_name ?? hints?.adGroupName ?? null,
+    campaign_id: rawLead.campaign_id ?? hints?.campaignId ?? null,
+    campaign_name: rawLead.campaign_name ?? hints?.campaignName ?? null,
+  };
+
+  const normalized = normalizeLeadPayload(combinedRaw, "meta");
+
+  return {
+    ...normalized,
+    pageId: hints?.pageId ?? null,
+    submittedAt: toIsoTimestamp(rawLead.created_time, hints?.createdTime),
+    customFields: {
+      fieldData: rawLead.field_data ?? [],
+      flattenedFields: flatFields,
+      isOrganic: rawLead.is_organic ?? null,
+      providerPlatform: rawLead.platform ?? null,
+    },
   };
 }
