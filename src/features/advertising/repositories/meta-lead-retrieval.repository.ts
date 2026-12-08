@@ -17,6 +17,7 @@ import {
 import { enqueueMetaLeadProcessingJob } from "./meta-lead-processing.repository";
 import { SYNC_JOB_CONFIG } from "../constants";
 import { META_LEAD_RETRIEVAL_JOB_TYPE } from "../constants/meta.constants";
+import { computeMetaRetryBackoffMs } from "../utils/meta-backoff";
 import {
   metaLeadRetrievalJobMetadataSchema,
   type MetaIncomingLeadsQuery,
@@ -97,6 +98,7 @@ export async function claimNextPendingMetaLeadRetrievalJob(input: {
   lockOwnerId: string;
   leaseTtlMs: number;
   nowMs?: number;
+  excludeConnectionIds?: string[];
 }): Promise<ClaimMetaLeadJobResult> {
   const nowMs = input.nowMs ?? Date.now();
   const now = new Date(nowMs);
@@ -199,7 +201,18 @@ export async function claimNextPendingMetaLeadRetrievalJob(input: {
         .orderBy(asc(adSyncJobs.createdAt))
         .limit(25);
 
+      const excludedConnections = new Set(input.excludeConnectionIds ?? []);
       const dueJob = candidates.find((candidate) => {
+        if (excludedConnections.size > 0 && candidate.metadata) {
+          try {
+            const parsed = JSON.parse(candidate.metadata) as { connectionId?: unknown };
+            if (typeof parsed.connectionId === "string" && excludedConnections.has(parsed.connectionId)) {
+              return false;
+            }
+          } catch {
+            // Fall through to normal claim if metadata is malformed
+          }
+        }
         const nextRetryAt = parseJobNextRetryAt(candidate.metadata);
         return nextRetryAt === null || nextRetryAt <= nowMs;
       });
@@ -689,15 +702,19 @@ export async function persistRetrievedMetaLeadAndFinalizeJob(input: {
           .where(eq(adWebhookEvents.id, input.webhookEventId));
       }
 
+      const hasMissingMetadata = !input.formId || !input.campaignId;
       await tx.insert(adSyncLogs).values({
         id: crypto.randomUUID(),
         syncJobId: input.jobId,
-        level: "info",
-        message: "Retrieved and staged Meta lead payload.",
+        level: hasMissingMetadata ? "warn" : "info",
+        message: hasMissingMetadata
+          ? "Retrieved and staged Meta lead payload with missing local campaign or form metadata."
+          : "Retrieved and staged Meta lead payload.",
         context: JSON.stringify({
           incomingLeadId,
           hasFormId: Boolean(input.formId),
           hasCampaignId: Boolean(input.campaignId),
+          missingMetadata: hasMissingMetadata,
         }),
         createdAt: now,
       });
@@ -719,12 +736,20 @@ export async function scheduleMetaLeadRetrievalRetryOrFail(input: {
   retryable: boolean;
   errorCode: string;
   errorMessage: string;
+  isRateLimited?: boolean;
+  retryAfterMs?: number | null;
 }): Promise<{ outcome: "retrying" | "failed" | "lost_lock"; nextRetryCount: number }> {
   const nowMs = Date.now();
   const now = new Date(nowMs);
   const nextRetryCount = input.currentRetryCount + 1;
   const shouldRetry = input.retryable && nextRetryCount <= SYNC_JOB_CONFIG.MAX_RETRIES;
-  const backoffMs = SYNC_JOB_CONFIG.BACKOFF_BASE_MS * Math.pow(2, input.currentRetryCount);
+  const backoffMs = shouldRetry
+    ? computeMetaRetryBackoffMs({
+        retryCount: input.currentRetryCount,
+        isRateLimited: input.isRateLimited,
+        retryAfterMs: input.retryAfterMs,
+      })
+    : 0;
   const nextRetryAt = shouldRetry ? nowMs + backoffMs : null;
 
   return withSqliteBusyRetry(() =>

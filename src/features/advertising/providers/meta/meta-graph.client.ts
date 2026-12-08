@@ -8,6 +8,8 @@ import {
   META_DISCOVERY_PAGE_LIMIT,
   META_GRAPH_API_BASE_URL,
   META_GRAPH_API_TIMEOUT_MS,
+  META_PERMISSION_ERROR_CODES,
+  META_RATE_LIMIT_BACKOFF_MAX_MS,
   META_TRANSIENT_GRAPH_ERROR_CODES,
 } from "../../constants/meta.constants";
 import { metaGraphPaginatedResponseSchema } from "../../schemas/meta-discovery.schema";
@@ -34,6 +36,97 @@ export function buildMetaGraphUrl(
   }
   const queryParams = new URLSearchParams(params);
   return `${base}?${queryParams.toString()}`;
+}
+
+export interface MetaGraphErrorDetails {
+  metaCode?: number;
+  metaSubcode?: number;
+  retryAfterMs?: number | null;
+  isRateLimited?: boolean;
+  isTokenExpired?: boolean;
+  isPermissionRevoked?: boolean;
+}
+
+export class MetaGraphError extends AppError {
+  public readonly metaCode?: number;
+  public readonly metaSubcode?: number;
+  public readonly retryAfterMs?: number | null;
+  public readonly isRateLimited: boolean;
+  public readonly isTokenExpired: boolean;
+  public readonly isPermissionRevoked: boolean;
+
+  constructor(
+    message: string,
+    statusCode: number,
+    errorCode: string,
+    details?: MetaGraphErrorDetails
+  ) {
+    super(message, statusCode, errorCode);
+    this.name = "MetaGraphError";
+    this.metaCode = details?.metaCode;
+    this.metaSubcode = details?.metaSubcode;
+    this.retryAfterMs = details?.retryAfterMs ?? null;
+    this.isRateLimited = Boolean(details?.isRateLimited);
+    this.isTokenExpired = Boolean(details?.isTokenExpired);
+    this.isPermissionRevoked = Boolean(details?.isPermissionRevoked);
+  }
+}
+
+/**
+ * Parses Retry-After and Meta usage headers into a bounded cooldown in milliseconds.
+ */
+export function parseMetaRateLimitHeaders(headers: Headers): number | null {
+  const retryAfterRaw = headers.get("retry-after")?.trim();
+  if (retryAfterRaw) {
+    const asSeconds = Number(retryAfterRaw);
+    if (Number.isFinite(asSeconds) && asSeconds > 0) {
+      return Math.min(Math.max(1_000, Math.round(asSeconds * 1000)), META_RATE_LIMIT_BACKOFF_MAX_MS);
+    }
+    const asDateMs = Date.parse(retryAfterRaw);
+    if (Number.isFinite(asDateMs)) {
+      const diff = asDateMs - Date.now();
+      if (diff > 0) {
+        return Math.min(Math.max(1_000, diff), META_RATE_LIMIT_BACKOFF_MAX_MS);
+      }
+    }
+  }
+
+  const usageHeader =
+    headers.get("x-business-use-case-usage") ?? headers.get("x-app-usage");
+  if (usageHeader) {
+    try {
+      const parsed = JSON.parse(usageHeader) as Record<string, unknown>;
+      const entries: Array<Record<string, unknown>> = [];
+      if (typeof parsed.call_count === "number") {
+        entries.push(parsed);
+      } else {
+        for (const value of Object.values(parsed)) {
+          if (Array.isArray(value)) {
+            for (const item of value) {
+              if (item && typeof item === "object") {
+                entries.push(item as Record<string, unknown>);
+              }
+            }
+          }
+        }
+      }
+
+      let maxRegainMinutes = 0;
+      for (const entry of entries) {
+        const regain = Number(entry.estimated_time_to_regain_access);
+        if (Number.isFinite(regain) && regain > maxRegainMinutes) {
+          maxRegainMinutes = regain;
+        }
+      }
+      if (maxRegainMinutes > 0) {
+        return Math.min(maxRegainMinutes * 60_000, META_RATE_LIMIT_BACKOFF_MAX_MS);
+      }
+    } catch {
+      // Ignore malformed usage header
+    }
+  }
+
+  return null;
 }
 
 export interface FetchMetaGraphOptions {
@@ -76,6 +169,29 @@ async function executeMetaGraphRequest<T>(
       if (!response.ok) {
         const metaMsg = body?.error?.message ?? `HTTP ${response.status}`;
         const metaCode = body?.error?.code;
+        const metaSubcode = body?.error?.error_subcode;
+        const retryAfterMs = parseMetaRateLimitHeaders(response.headers);
+
+        // Subcode 458 = App not installed / user removed app (permission revoked)
+        if (metaCode === 190 && metaSubcode === 458) {
+          logger.warn(
+            {
+              event: "META_GRAPH_API_PERMISSION_REVOKED",
+              operation: options.operation,
+              path: safePath,
+              status: response.status,
+              metaCode,
+              metaSubcode,
+            },
+            `Meta app authorization removed during ${options.operation}`
+          );
+          throw new MetaGraphError(
+            "Meta app permissions have been revoked. Please reconnect and reauthorize.",
+            403,
+            "META_PERMISSION_REVOKED",
+            { metaCode, metaSubcode, isPermissionRevoked: true }
+          );
+        }
 
         if (metaCode === 190) {
           logger.warn(
@@ -85,13 +201,39 @@ async function executeMetaGraphRequest<T>(
               path: safePath,
               status: response.status,
               metaCode,
+              metaSubcode,
             },
             `Meta access token expired or revoked during ${options.operation}`
           );
-          throw new AppError(
+          throw new MetaGraphError(
             "Meta access token has expired or been revoked. Please reconnect.",
             401,
-            "META_TOKEN_EXPIRED"
+            "META_TOKEN_EXPIRED",
+            { metaCode, metaSubcode, isTokenExpired: true }
+          );
+        }
+
+        const isPermissionError =
+          typeof metaCode === "number" &&
+          (META_PERMISSION_ERROR_CODES.has(metaCode) || (metaCode >= 200 && metaCode <= 299));
+
+        if (isPermissionError) {
+          logger.warn(
+            {
+              event: "META_GRAPH_API_PERMISSION_REVOKED",
+              operation: options.operation,
+              path: safePath,
+              status: response.status,
+              metaCode,
+              metaSubcode,
+            },
+            `Meta permission error during ${options.operation}: ${metaMsg}`
+          );
+          throw new MetaGraphError(
+            `Meta permission missing or revoked during ${options.operation}. Please reauthorize.`,
+            403,
+            "META_PERMISSION_REVOKED",
+            { metaCode, metaSubcode, isPermissionRevoked: true }
           );
         }
 
@@ -101,7 +243,8 @@ async function executeMetaGraphRequest<T>(
 
         const isRateLimited =
           response.status === 429 ||
-          (typeof metaCode === "number" && (metaCode === 4 || metaCode === 17 || metaCode === 32 || metaCode === 613));
+          (typeof metaCode === "number" &&
+            (metaCode === 4 || metaCode === 17 || metaCode === 32 || metaCode === 613));
         const isTransient =
           response.status >= 500 ||
           isRateLimited ||
@@ -114,7 +257,10 @@ async function executeMetaGraphRequest<T>(
             path: safePath,
             status: response.status,
             metaCode,
+            metaSubcode,
             isTransient,
+            isRateLimited,
+            retryAfterMs,
           },
           `Meta Graph API error during ${options.operation}: ${metaMsg}`
         );
@@ -125,10 +271,11 @@ async function executeMetaGraphRequest<T>(
             ? "META_GRAPH_API_TRANSIENT_ERROR"
             : "META_GRAPH_API_ERROR";
 
-        throw new AppError(
+        throw new MetaGraphError(
           `Meta API request failed during ${options.operation}.`,
           isRateLimited ? 429 : 502,
-          errorCode
+          errorCode,
+          { metaCode, metaSubcode, retryAfterMs, isRateLimited }
         );
       }
 

@@ -14,6 +14,8 @@ import {
   type MetaIncomingLeadsQuery,
 } from "../schemas/meta-lead.schema";
 import { fetchMetaLeadById } from "../providers/meta/meta-lead.client";
+import { MetaGraphError } from "../providers/meta/meta-graph.client";
+import { markMetaConnectionHealthById } from "../repositories/meta-connection.repository";
 import {
   claimNextPendingMetaLeadRetrievalJob,
   findMetaPageForLeadRetrieval,
@@ -51,7 +53,29 @@ function classifyRetrievalError(error: unknown): {
   retryable: boolean;
   errorCode: string;
   message: string;
+  isRateLimited: boolean;
+  isTokenExpired: boolean;
+  isPermissionRevoked: boolean;
+  retryAfterMs: number | null;
 } {
+  if (error instanceof MetaGraphError) {
+    const code = error.errorCode ?? "META_LEAD_RETRIEVAL_ERROR";
+    const retryable =
+      code === "META_GRAPH_API_TRANSIENT_ERROR" ||
+      code === "META_GRAPH_API_RATE_LIMITED" ||
+      code === "META_GRAPH_API_TIMEOUT";
+
+    return {
+      retryable,
+      errorCode: code,
+      message: error.message,
+      isRateLimited: error.isRateLimited,
+      isTokenExpired: error.isTokenExpired,
+      isPermissionRevoked: error.isPermissionRevoked,
+      retryAfterMs: error.retryAfterMs ?? null,
+    };
+  }
+
   if (error instanceof AppError) {
     const code = error.errorCode ?? "META_LEAD_RETRIEVAL_ERROR";
     const retryable =
@@ -63,6 +87,10 @@ function classifyRetrievalError(error: unknown): {
       retryable,
       errorCode: code,
       message: error.message,
+      isRateLimited: code === "META_GRAPH_API_RATE_LIMITED",
+      isTokenExpired: code === "META_TOKEN_EXPIRED",
+      isPermissionRevoked: code === "META_PERMISSION_REVOKED",
+      retryAfterMs: null,
     };
   }
 
@@ -70,6 +98,10 @@ function classifyRetrievalError(error: unknown): {
     retryable: true,
     errorCode: "META_LEAD_RETRIEVAL_UNEXPECTED_ERROR",
     message: error instanceof Error ? error.message : "Unexpected error retrieving Meta lead.",
+    isRateLimited: false,
+    isTokenExpired: false,
+    isPermissionRevoked: false,
+    retryAfterMs: null,
   };
 }
 
@@ -181,10 +213,13 @@ export async function processPendingMetaLeadRetrievalJobs(options?: {
     lockedOut: false,
   };
 
+  const haltedConnectionIds = new Set<string>();
+
   for (let i = 0; i < limit; i++) {
     const claim = await claimNextPendingMetaLeadRetrievalJob({
       lockOwnerId,
       leaseTtlMs: META_LEAD_RETRIEVAL_LEASE_TTL_MS,
+      excludeConnectionIds: haltedConnectionIds.size > 0 ? Array.from(haltedConnectionIds) : undefined,
     });
 
     if (claim.status === "locked") {
@@ -275,6 +310,35 @@ export async function processPendingMetaLeadRetrievalJobs(options?: {
       }
     } catch (error) {
       const classified = classifyRetrievalError(error);
+
+      if (classified.isTokenExpired) {
+        haltedConnectionIds.add(meta.connectionId);
+        await markMetaConnectionHealthById({
+          connectionId: meta.connectionId,
+          status: "expired",
+          errorMessage: classified.message,
+          metadataPatch: {
+            errorCode: "META_TOKEN_EXPIRED",
+            requiresReauthorization: true,
+            lastAuthFailureAt: Date.now(),
+          },
+        }).catch(() => {});
+      } else if (classified.isPermissionRevoked) {
+        haltedConnectionIds.add(meta.connectionId);
+        await markMetaConnectionHealthById({
+          connectionId: meta.connectionId,
+          status: "error",
+          errorMessage: classified.message,
+          metadataPatch: {
+            errorCode: "META_PERMISSION_REVOKED",
+            requiresReauthorization: true,
+            lastAuthFailureAt: Date.now(),
+          },
+        }).catch(() => {});
+      } else if (classified.isRateLimited) {
+        haltedConnectionIds.add(meta.connectionId);
+      }
+
       const result = await scheduleMetaLeadRetrievalRetryOrFail({
         jobId: job.id,
         lockOwnerId,
@@ -284,6 +348,8 @@ export async function processPendingMetaLeadRetrievalJobs(options?: {
         retryable: classified.retryable,
         errorCode: classified.errorCode,
         errorMessage: classified.message,
+        isRateLimited: classified.isRateLimited,
+        retryAfterMs: classified.retryAfterMs,
       });
 
       if (result.outcome === "retrying") {

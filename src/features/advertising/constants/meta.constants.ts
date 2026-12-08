@@ -171,3 +171,54 @@ export const META_LEAD_PROCESSING_RATE_LIMIT = {
   LIMIT: 20,
   WINDOW_MS: 60_000,
 } as const;
+
+/**
+ * Phase 2.8 Meta Synchronization and Recovery constants.
+ */
+export const META_RECONCILIATION_JOB_TYPE = "meta_reconciliation";
+export const META_RECONCILIATION_LEASE_TTL_MS = 10 * 60_000;
+export const META_RECONCILIATION_DEFAULT_INTERVAL_MINUTES = 15;
+export const META_RECONCILIATION_DEFAULT_LOOKBACK_HOURS = 24;
+export const META_RECONCILIATION_OVERLAP_MS = 15 * 60_000;
+export const META_RECONCILIATION_MAX_FORMS_PER_RUN = 50;
+export const META_RECONCILIATION_MAX_PAGES_PER_FORM = 5;
+
+export const META_RATE_LIMIT_BACKOFF_BASE_MS = 60_000;
+export const META_RATE_LIMIT_BACKOFF_MAX_MS = 30 * 60_000;
+export const META_TRANSIENT_BACKOFF_MAX_MS = 5 * 60_000;
+
+export const META_PERMISSION_ERROR_CODES = new Set<number>([10, 200]);
+
+export const META_HEALTH_RATE_LIMIT = {
+  KEY: "meta_health",
+  LIMIT: 60,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const META_JOB_RETRY_RATE_LIMIT = {
+  KEY: "meta_job_retry",
+  LIMIT: 20,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const META_RECONCILE_RATE_LIMIT = {
+  KEY: "meta_reconcile",
+  LIMIT: 10,
+  WINDOW_MS: 60_000,
+} as const;
+
+export function getMetaReconciliationLookbackHours(): number {
+  const raw = Number(process.env.META_RECONCILIATION_LOOKBACK_HOURS);
+  if (Number.isFinite(raw) && raw >= 1 && raw <= 168) {
+    return Math.floor(raw);
+  }
+  return META_RECONCILIATION_DEFAULT_LOOKBACK_HOURS;
+}
+
+export function getMetaReconciliationIntervalMinutes(): number {
+  const raw = Number(process.env.META_RECONCILIATION_INTERVAL_MINUTES);
+  if (Number.isFinite(raw) && raw >= 5 && raw <= 1440) {
+    return Math.floor(raw);
+  }
+  return META_RECONCILIATION_DEFAULT_INTERVAL_MINUTES;
+}

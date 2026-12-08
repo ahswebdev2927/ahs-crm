@@ -621,13 +621,28 @@ describe("Phase 2.6 — Comprehensive Mock-Based Meta Lead Retrieval Integration
       body: { error: { message: "Unsupported get request", code: 100 } },
     });
 
-    const summary = await processPendingMetaLeadRetrievalJobs({
-      limit: 10,
-      autoProcess: false,
-    });
-    assert.equal(summary.claimed, 5);
-    assert.equal(summary.retried, 1);
-    assert.equal(summary.failed, 4);
+    // Phase 2.8 halts the affected connection on rate-limit or token-expiry; drain across calls to verify all 5 jobs
+    let claimed = 0;
+    let retried = 0;
+    let failed = 0;
+    for (let pass = 0; pass < 5; pass++) {
+      const s = await processPendingMetaLeadRetrievalJobs({
+        limit: 10,
+        autoProcess: false,
+      });
+      claimed += s.claimed;
+      retried += s.retried;
+      failed += s.failed;
+      if (s.claimed === 0) break;
+      // Restore connection if 4c marked it expired so remaining jobs in this test can be drained
+      await db
+        .update(adPlatformConnections)
+        .set({ status: "connected", errorMessage: null, metadata: null })
+        .where(eq(adPlatformConnections.id, connectionId));
+    }
+    assert.equal(claimed, 5);
+    assert.equal(retried, 1);
+    assert.equal(failed, 4);
 
     const [rateJob] = await db.select().from(adSyncJobs).where(eq(adSyncJobs.id, rateJobId)).limit(1);
     assert.equal(rateJob.status, "retrying");
@@ -642,8 +657,12 @@ describe("Phase 2.6 — Comprehensive Mock-Based Meta Lead Retrieval Integration
       .limit(1);
     assert.equal(exhaustWh.status, "failed");
 
-    // Clean up retrying job so subsequent tests are unaffected
+    // Clean up retrying job and restore connection status so subsequent tests are unaffected
     await db.delete(adSyncJobs).where(eq(adSyncJobs.id, rateJobId));
+    await db
+      .update(adPlatformConnections)
+      .set({ status: "connected", errorMessage: null, metadata: null })
+      .where(eq(adPlatformConnections.id, connectionId));
   });
 
   it("5. Recovers expired worker leases and prevents double-processing across concurrent workers", async () => {

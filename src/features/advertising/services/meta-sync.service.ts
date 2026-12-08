@@ -30,6 +30,7 @@ import {
 } from "../schemas/meta-sync.schema";
 import {
   findMetaConnection,
+  markMetaConnectionHealthById,
   markMetaConnectionStatus,
 } from "../repositories/meta-connection.repository";
 import {
@@ -46,6 +47,7 @@ import {
   type MetaAdvertisingHierarchyDto,
 } from "../repositories/meta-sync.repository";
 import { getMetaOAuthConfig } from "./meta-oauth.service";
+import { backfillMissingIncomingLeadLinks } from "../repositories/meta-recovery.repository";
 
 export interface MetaSyncResult {
   jobId: string;
@@ -239,7 +241,10 @@ export async function syncMetaMetadata(
           await appendMetaSyncLog(jobId, "warn", msg, { pageId: page.externalAccountId });
         }
       } catch (err) {
-        if (err instanceof AppError && err.errorCode === "META_TOKEN_EXPIRED") {
+        if (
+          err instanceof AppError &&
+          (err.errorCode === "META_TOKEN_EXPIRED" || err.errorCode === "META_PERMISSION_REVOKED")
+        ) {
           throw err;
         }
         summary.pagesFailed += 1;
@@ -304,7 +309,10 @@ export async function syncMetaMetadata(
           await appendMetaSyncLog(jobId, "warn", msg, { adAccountId: adAccount.externalAccountId });
         }
       } catch (err) {
-        if (err instanceof AppError && err.errorCode === "META_TOKEN_EXPIRED") {
+        if (
+          err instanceof AppError &&
+          (err.errorCode === "META_TOKEN_EXPIRED" || err.errorCode === "META_PERMISSION_REVOKED")
+        ) {
           throw err;
         }
         accountHadError = true;
@@ -336,7 +344,10 @@ export async function syncMetaMetadata(
             await appendMetaSyncLog(jobId, "warn", msg, { adAccountId: adAccount.externalAccountId });
           }
         } catch (err) {
-          if (err instanceof AppError && err.errorCode === "META_TOKEN_EXPIRED") {
+          if (
+            err instanceof AppError &&
+            (err.errorCode === "META_TOKEN_EXPIRED" || err.errorCode === "META_PERMISSION_REVOKED")
+          ) {
             throw err;
           }
           accountHadError = true;
@@ -369,7 +380,10 @@ export async function syncMetaMetadata(
             await appendMetaSyncLog(jobId, "warn", msg, { adAccountId: adAccount.externalAccountId });
           }
         } catch (err) {
-          if (err instanceof AppError && err.errorCode === "META_TOKEN_EXPIRED") {
+          if (
+            err instanceof AppError &&
+            (err.errorCode === "META_TOKEN_EXPIRED" || err.errorCode === "META_PERMISSION_REVOKED")
+          ) {
             throw err;
           }
           accountHadError = true;
@@ -443,6 +457,10 @@ export async function syncMetaMetadata(
       },
     });
 
+    await backfillMissingIncomingLeadLinks(connection.id).catch((err) => {
+      logger.warn({ err, connectionId: connection.id }, "Post-sync incoming lead link backfill failed");
+    });
+
     await recordAuditLog({
       userId,
       action: "advertising:meta_metadata_synced",
@@ -470,6 +488,17 @@ export async function syncMetaMetadata(
         ownershipScope: scope,
         status: "expired",
         errorMessage: "Meta access token expired or was revoked during metadata sync.",
+      });
+    } else if (error instanceof AppError && error.errorCode === "META_PERMISSION_REVOKED") {
+      await markMetaConnectionHealthById({
+        connectionId: connection.id,
+        status: "error",
+        errorMessage: error.message,
+        metadataPatch: {
+          errorCode: "META_PERMISSION_REVOKED",
+          requiresReauthorization: true,
+          lastAuthFailureAt: Date.now(),
+        },
       });
     }
 

@@ -9,11 +9,11 @@ import {
   adSyncJobs,
   adSyncLogs,
 } from "@/db/schema";
-import { SYNC_JOB_CONFIG } from "../constants";
 import {
   META_LEAD_PROCESSING_JOB_TYPE,
   META_LEAD_PROCESSING_MAX_RETRIES,
 } from "../constants/meta.constants";
+import { computeMetaRetryBackoffMs } from "../utils/meta-backoff";
 import { metaLeadProcessingJobMetadataSchema } from "../schemas/meta-lead.schema";
 
 function isSqliteBusyError(error: unknown): boolean {
@@ -385,10 +385,9 @@ export async function scheduleMetaLeadProcessingRetryOrFail(input: {
   const now = new Date(nowMs);
   const nextRetryCount = input.currentRetryCount + 1;
   const shouldRetry = input.retryable && nextRetryCount <= META_LEAD_PROCESSING_MAX_RETRIES;
-  const backoffMs = Math.min(
-    SYNC_JOB_CONFIG.BACKOFF_BASE_MS * Math.pow(2, input.currentRetryCount),
-    5 * 60_000
-  );
+  const backoffMs = shouldRetry
+    ? computeMetaRetryBackoffMs({ retryCount: input.currentRetryCount })
+    : 0;
   const nextRetryAt = shouldRetry ? nowMs + backoffMs : null;
 
   return withMetaProcessingSqliteRetry(() =>

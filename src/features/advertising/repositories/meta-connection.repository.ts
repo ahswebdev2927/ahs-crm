@@ -308,3 +308,55 @@ export async function markMetaConnectionStatus(input: {
     return updated ?? null;
   });
 }
+
+/**
+ * Updates connection health status and merges diagnostic metadata by connectionId.
+ */
+export async function markMetaConnectionHealthById(input: {
+  connectionId: string;
+  status: "connected" | "disconnected" | "expired" | "error";
+  errorMessage: string | null;
+  metadataPatch?: Record<string, unknown>;
+}) {
+  return await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({
+        id: adPlatformConnections.id,
+        metadata: adPlatformConnections.metadata,
+      })
+      .from(adPlatformConnections)
+      .where(eq(adPlatformConnections.id, input.connectionId))
+      .limit(1);
+
+    if (!existing) return null;
+
+    let mergedMetadata = existing.metadata;
+    if (input.metadataPatch) {
+      let base: Record<string, unknown> = {};
+      if (existing.metadata) {
+        try {
+          const parsed = JSON.parse(existing.metadata);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            base = parsed as Record<string, unknown>;
+          }
+        } catch {
+          base = {};
+        }
+      }
+      mergedMetadata = JSON.stringify({ ...base, ...input.metadataPatch });
+    }
+
+    const [updated] = await tx
+      .update(adPlatformConnections)
+      .set({
+        status: input.status,
+        errorMessage: input.errorMessage,
+        metadata: mergedMetadata,
+        updatedAt: new Date(),
+      })
+      .where(eq(adPlatformConnections.id, input.connectionId))
+      .returning();
+
+    return updated ?? null;
+  });
+}
