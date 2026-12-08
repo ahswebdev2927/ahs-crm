@@ -15,6 +15,7 @@ import {
   customers,
   leadStages,
   leads,
+  notifications,
   roles,
   users,
 } from "@/db/schema";
@@ -23,6 +24,7 @@ import {
   META_RECONCILIATION_JOB_TYPE,
 } from "../constants/meta.constants";
 import { MetaGraphError } from "../providers/meta/meta-graph.client";
+import { createNotificationRecord } from "@/features/notifications/repositories/notification.repository";
 import {
   backfillMissingIncomingLeadLinks,
   renewMetaReconciliationJobLease,
@@ -88,6 +90,8 @@ async function cleanup() {
     "leadgen_trunc_a",
     "leadgen_trunc_b",
     "leadgen_trunc_c",
+    "leadgen_same_sec_1",
+    "leadgen_same_sec_2",
   ];
 
   const incomingRows = await db
@@ -142,6 +146,7 @@ async function cleanup() {
   await db.delete(adPlatformConnections).where(eq(adPlatformConnections.id, TEST_CONN_ID));
   await db.delete(customers).where(eq(customers.id, TEST_CUSTOMER_ID));
   await db.delete(auditLogs).where(eq(auditLogs.userId, TEST_ADMIN_ID));
+  await db.delete(notifications).where(eq(notifications.recipientId, TEST_ADMIN_ID));
   await db.delete(users).where(eq(users.id, TEST_ADMIN_ID));
   await db.delete(roles).where(eq(roles.id, TEST_ROLE_ID));
 }
@@ -562,5 +567,214 @@ describe("Phase 2.8 — Meta Synchronization and Recovery Service", { concurrenc
     assert.equal(validRenew, true);
 
     await db.delete(adSyncJobs).where(eq(adSyncJobs.id, lockJobId));
+  });
+
+  it("resumes same-second truncated pagination losslessly via afterCursor and clears expired cursors safely", async () => {
+    await db
+      .update(adLeadForms)
+      .set({ metadata: null })
+      .where(eq(adLeadForms.id, TEST_FORM_ID));
+
+    const sameSecondIso = new Date(Date.now() - 30_000).toISOString();
+    const sameSecondMs = Date.parse(sameSecondIso);
+
+    const leadSame1 = {
+      id: "leadgen_same_sec_1",
+      created_time: sameSecondIso,
+      form_id: TEST_EXT_FORM_ID,
+      field_data: [{ name: "full_name", values: ["SameSec 1"] }],
+    };
+    const leadSame2 = {
+      id: "leadgen_same_sec_2",
+      created_time: sameSecondIso,
+      form_id: TEST_EXT_FORM_ID,
+      field_data: [{ name: "full_name", values: ["SameSec 2"] }],
+    };
+
+    const capturedParams: Array<{ afterCursor?: string; untilSeconds?: number }> = [];
+
+    // Run 1: truncated with nextCursor while all leads share exact same created_time second
+    const r1 = await runMetaReconciliation({
+      source: "cron",
+      connectionId: TEST_CONN_ID,
+      formId: TEST_FORM_ID,
+      fetchFormLeadsFn: async (p) => {
+        capturedParams.push({ afterCursor: p.afterCursor, untilSeconds: p.untilSeconds });
+        return {
+          items: [leadSame1],
+          truncated: true,
+          pagesFetched: 5,
+          nextCursor: "CURSOR_SAME_SEC_PAGE_6",
+        };
+      },
+    });
+    assert.equal(r1.formBackfill.leadsNewlyStaged, 1);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const [form1] = await db
+      .select({ metadata: adLeadForms.metadata })
+      .from(adLeadForms)
+      .where(eq(adLeadForms.id, TEST_FORM_ID))
+      .limit(1);
+    const cp1 = JSON.parse(form1!.metadata!).reconciliation;
+    assert.equal(cp1.lastLeadCreatedTime, undefined);
+    assert.equal(cp1.truncatedBackfill.afterCursor, "CURSOR_SAME_SEC_PAGE_6");
+
+    // Run 2: resumes with afterCursor (not untilSeconds) and processes remaining same-second lead
+    const r2 = await runMetaReconciliation({
+      source: "cron",
+      connectionId: TEST_CONN_ID,
+      formId: TEST_FORM_ID,
+      fetchFormLeadsFn: async (p) => {
+        capturedParams.push({ afterCursor: p.afterCursor, untilSeconds: p.untilSeconds });
+        return {
+          items: [leadSame1, leadSame2], // leadSame1 deduplicated, leadSame2 newly staged
+          truncated: false,
+          pagesFetched: 1,
+          nextCursor: null,
+        };
+      },
+    });
+    assert.equal(r2.formBackfill.leadsNewlyStaged, 1);
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(capturedParams[1]?.afterCursor, "CURSOR_SAME_SEC_PAGE_6");
+    assert.equal(capturedParams[1]?.untilSeconds, undefined);
+
+    const [form2] = await db
+      .select({ metadata: adLeadForms.metadata })
+      .from(adLeadForms)
+      .where(eq(adLeadForms.id, TEST_FORM_ID))
+      .limit(1);
+    const cp2 = JSON.parse(form2!.metadata!).reconciliation;
+    assert.equal(cp2.truncatedBackfill, null);
+    assert.equal(cp2.lastLeadCreatedTime, sameSecondMs);
+
+    // Verify generic/transient/rate-limit/auth errors PRESERVE afterCursor and only META_PAGINATION_CURSOR_INVALID clears it
+    for (const preservedCase of [
+      { code: "META_GRAPH_API_ERROR", status: 502 },
+      { code: "META_GRAPH_API_TRANSIENT_ERROR", status: 502 },
+      { code: "META_GRAPH_API_TIMEOUT", status: 504 },
+      { code: "META_GRAPH_API_RATE_LIMITED", status: 429 },
+      { code: "META_TOKEN_EXPIRED", status: 401 },
+    ]) {
+      await db
+        .update(adPlatformConnections)
+        .set({ status: "connected", errorMessage: null, metadata: null })
+        .where(eq(adPlatformConnections.id, TEST_CONN_ID));
+
+      await db
+        .update(adLeadForms)
+        .set({
+          metadata: JSON.stringify({
+            reconciliation: {
+              truncatedBackfill: {
+                targetHighWaterMs: sameSecondMs,
+                windowUntilMs: sameSecondMs,
+                afterCursor: "PRESERVED_CURSOR",
+              },
+            },
+          }),
+        })
+        .where(eq(adLeadForms.id, TEST_FORM_ID));
+
+      await runMetaReconciliation({
+        source: "cron",
+        connectionId: TEST_CONN_ID,
+        formId: TEST_FORM_ID,
+        fetchFormLeadsFn: async () => {
+          throw new MetaGraphError("Simulated error", preservedCase.status, preservedCase.code, {
+            isRateLimited: preservedCase.code === "META_GRAPH_API_RATE_LIMITED",
+            isTokenExpired: preservedCase.code === "META_TOKEN_EXPIRED",
+            retryAfterMs: preservedCase.code === "META_GRAPH_API_RATE_LIMITED" ? 60_000 : null,
+          });
+        },
+      });
+
+      const [formPreserved] = await db
+        .select({ metadata: adLeadForms.metadata })
+        .from(adLeadForms)
+        .where(eq(adLeadForms.id, TEST_FORM_ID))
+        .limit(1);
+      const cpPreserved = JSON.parse(formPreserved!.metadata!).reconciliation;
+      assert.equal(
+        cpPreserved.truncatedBackfill?.afterCursor,
+        "PRESERVED_CURSOR",
+        `Expected ${preservedCase.code} to preserve afterCursor`
+      );
+      assert.equal(cpPreserved.lastLeadCreatedTime, undefined);
+    }
+
+    // Restore connection and verify META_PAGINATION_CURSOR_INVALID clears only afterCursor, preserves windowUntilMs, and logs
+    await db
+      .update(adPlatformConnections)
+      .set({ status: "connected", errorMessage: null, metadata: null })
+      .where(eq(adPlatformConnections.id, TEST_CONN_ID));
+
+    await db
+      .update(adLeadForms)
+      .set({
+        metadata: JSON.stringify({
+          reconciliation: {
+            truncatedBackfill: {
+              targetHighWaterMs: sameSecondMs,
+              windowUntilMs: sameSecondMs,
+              afterCursor: "EXPIRED_CURSOR",
+            },
+          },
+        }),
+      })
+      .where(eq(adLeadForms.id, TEST_FORM_ID));
+
+    const cursorFailRun = await runMetaReconciliation({
+      source: "cron",
+      connectionId: TEST_CONN_ID,
+      formId: TEST_FORM_ID,
+      fetchFormLeadsFn: async () => {
+        throw new MetaGraphError("Cursor expired", 400, "META_PAGINATION_CURSOR_INVALID", {
+          metaCode: 100,
+        });
+      },
+    });
+
+    const [form3] = await db
+      .select({ metadata: adLeadForms.metadata })
+      .from(adLeadForms)
+      .where(eq(adLeadForms.id, TEST_FORM_ID))
+      .limit(1);
+    const cp3 = JSON.parse(form3!.metadata!).reconciliation;
+    assert.equal(cp3.truncatedBackfill?.afterCursor ?? null, null);
+    assert.equal(cp3.truncatedBackfill?.windowUntilMs, sameSecondMs);
+    assert.equal(cp3.lastLeadCreatedTime, undefined);
+
+    const cursorLogs = await db
+      .select({ message: adSyncLogs.message, level: adSyncLogs.level })
+      .from(adSyncLogs)
+      .where(eq(adSyncLogs.syncJobId, cursorFailRun.jobId));
+    assert.ok(cursorLogs.some((l) => l.level === "warn" && l.message.includes("pagination cursor")));
+  });
+
+  it("persists notification record idempotently with SQLITE_BUSY retry support", async () => {
+    const notifId = crypto.randomUUID();
+    const created = await createNotificationRecord({
+      id: notifId,
+      recipientId: TEST_ADMIN_ID,
+      title: "Phase 2.8.1 Notification Test",
+      message: "Verified notification persistence retry.",
+      type: "lead:assigned",
+      category: "leads",
+    });
+    assert.equal(created.id, notifId);
+    assert.equal(created.recipientId, TEST_ADMIN_ID);
+
+    // Idempotent retry on same ID does not throw or duplicate
+    const retried = await createNotificationRecord({
+      id: notifId,
+      recipientId: TEST_ADMIN_ID,
+      title: "Phase 2.8.1 Notification Test",
+      message: "Verified notification persistence retry.",
+      type: "lead:assigned",
+      category: "leads",
+    });
+    assert.equal(retried.id, notifId);
   });
 });

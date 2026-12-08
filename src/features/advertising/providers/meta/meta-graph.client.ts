@@ -250,6 +250,33 @@ async function executeMetaGraphRequest<T>(
           isRateLimited ||
           (typeof metaCode === "number" && META_TRANSIENT_GRAPH_ERROR_CODES.has(metaCode));
 
+        const isCursorInvalid =
+          !isRateLimited &&
+          !isTransient &&
+          response.status === 400 &&
+          (metaCode === 100 || metaCode === 2500) &&
+          /cursor|paging|after/i.test(metaMsg);
+
+        if (isCursorInvalid) {
+          logger.warn(
+            {
+              event: "META_GRAPH_API_CURSOR_INVALID",
+              operation: options.operation,
+              path: safePath,
+              status: response.status,
+              metaCode,
+              metaSubcode,
+            },
+            `Meta pagination cursor invalid or expired during ${options.operation}: ${metaMsg}`
+          );
+          throw new MetaGraphError(
+            "Meta pagination cursor is invalid or expired.",
+            400,
+            "META_PAGINATION_CURSOR_INVALID",
+            { metaCode, metaSubcode }
+          );
+        }
+
         logger.warn(
           {
             event: "META_GRAPH_API_ERROR",
@@ -360,12 +387,14 @@ export interface FetchMetaPaginatedInput {
   operation: string;
   limit?: number;
   maxPages?: number;
+  afterCursor?: string;
 }
 
 export interface FetchMetaPaginatedResult<T> {
   items: T[];
   truncated: boolean;
   pagesFetched: number;
+  nextCursor?: string | null;
 }
 
 /**
@@ -382,9 +411,10 @@ export async function fetchMetaGraphPaginated<T>(
   const pageSchema = metaGraphPaginatedResponseSchema(itemSchema);
 
   const items: T[] = [];
-  let afterCursor: string | undefined;
+  let afterCursor: string | undefined = input.afterCursor;
   let pagesFetched = 0;
   let truncated = false;
+  let nextCursor: string | null = null;
 
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
     const queryParams = new URLSearchParams({
@@ -417,11 +447,12 @@ export async function fetchMetaGraphPaginated<T>(
 
     if (pageIndex === maxPages - 1) {
       truncated = true;
+      nextCursor = nextAfter ?? null;
       break;
     }
 
     afterCursor = nextAfter;
   }
 
-  return { items, truncated, pagesFetched };
+  return { items, truncated, pagesFetched, nextCursor };
 }

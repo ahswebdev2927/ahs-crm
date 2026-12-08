@@ -1,7 +1,7 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { z } from "zod";
-import { fetchMetaGraphJson, MetaGraphError } from "./meta-graph.client";
+import { fetchMetaGraphJson, fetchMetaGraphPaginated, MetaGraphError } from "./meta-graph.client";
 
 const dummySchema = z.object({ id: z.string() });
 
@@ -98,6 +98,108 @@ describe("Phase 2.8 — Meta Graph Client Error Classification", () => {
             err.errorCode === "META_GRAPH_API_RATE_LIMITED" &&
             err.isRateLimited === true &&
             err.retryAfterMs === 90_000
+        );
+      }
+    );
+  });
+
+  it("returns nextCursor on truncated pagination and resumes from afterCursor", async () => {
+    const requestedUrls: string[] = [];
+    await withMockedFetch(
+      async (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        if (url.includes("after=CURSOR_PAGE_2")) {
+          return new Response(
+            JSON.stringify({ data: [{ id: "lead_2" }], paging: {} }),
+            { status: 200, headers: { "content-type": "application/json" } }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            data: [{ id: "lead_1" }],
+            paging: {
+              cursors: { after: "CURSOR_PAGE_2" },
+              next: "https://graph.facebook.com/v27.0/form/leads?after=CURSOR_PAGE_2",
+            },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      },
+      async () => {
+        const first = await fetchMetaGraphPaginated(
+          {
+            graphApiVersion: "v27.0",
+            path: "/123/leads",
+            accessToken: "tok",
+            appSecret: "sec",
+            operation: "test paginated",
+            maxPages: 1,
+          },
+          dummySchema
+        );
+        assert.equal(first.truncated, true);
+        assert.equal(first.nextCursor, "CURSOR_PAGE_2");
+
+        const resumed = await fetchMetaGraphPaginated(
+          {
+            graphApiVersion: "v27.0",
+            path: "/123/leads",
+            accessToken: "tok",
+            appSecret: "sec",
+            operation: "test paginated resume",
+            maxPages: 1,
+            afterCursor: first.nextCursor!,
+          },
+          dummySchema
+        );
+        assert.equal(resumed.truncated, false);
+        assert.equal(resumed.nextCursor, null);
+        assert.equal(resumed.items[0]?.id, "lead_2");
+        assert.ok(requestedUrls[1]?.includes("after=CURSOR_PAGE_2"));
+      }
+    );
+  });
+
+  it("classifies invalid/expired cursor (400 code 100 cursor message) as META_PAGINATION_CURSOR_INVALID without misclassifying other 400 errors", async () => {
+    await withMockedFetch(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 100, message: "Invalid parameter: after cursor has expired" },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } }
+        ),
+      async () => {
+        await assert.rejects(
+          () =>
+            fetchMetaGraphJson("https://graph.facebook.com/v27.0/123/leads?after=bad", dummySchema, {
+              allowRetry: false,
+              operation: "test cursor invalid",
+            }),
+          (err: unknown) =>
+            err instanceof MetaGraphError && err.errorCode === "META_PAGINATION_CURSOR_INVALID"
+        );
+      }
+    );
+
+    await withMockedFetch(
+      async () =>
+        new Response(
+          JSON.stringify({
+            error: { code: 100, message: "Unsupported get request. Object does not exist." },
+          }),
+          { status: 400, headers: { "content-type": "application/json" } }
+        ),
+      async () => {
+        await assert.rejects(
+          () =>
+            fetchMetaGraphJson("https://graph.facebook.com/v27.0/123/leads", dummySchema, {
+              allowRetry: false,
+              operation: "test generic 400",
+            }),
+          (err: unknown) =>
+            err instanceof MetaGraphError && err.errorCode === "META_GRAPH_API_ERROR"
         );
       }
     );

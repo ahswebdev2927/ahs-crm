@@ -116,6 +116,35 @@ export async function findNotificationById(id: string): Promise<NotificationItem
   return mapDbRowToItem(rows[0]);
 }
 
+function isNotificationSqliteBusy(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; message?: unknown; cause?: unknown };
+  const code = typeof err.code === "string" ? err.code : "";
+  const msg = typeof err.message === "string" ? err.message : "";
+  if (code === "SQLITE_BUSY" || msg.includes("SQLITE_BUSY") || msg.includes("database is locked")) {
+    return true;
+  }
+  return err.cause ? isNotificationSqliteBusy(err.cause) : false;
+}
+
+async function withNotificationSqliteBusyRetry<T>(
+  fn: () => Promise<T>,
+  maxAttempts = 4
+): Promise<T> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!isNotificationSqliteBusy(error) || attempt === maxAttempts) {
+        throw error;
+      }
+      const delayMs = 30 * attempt + Math.floor(Math.random() * 25);
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  throw new Error("Unreachable");
+}
+
 /**
  * Creates and persists a new notification record
  */
@@ -141,8 +170,10 @@ export async function createNotificationRecord(
     createdAt: new Date(),
   };
 
-  await db.insert(notifications).values(insertValues);
-  const created = await findNotificationById(id);
+  await withNotificationSqliteBusyRetry(() =>
+    db.insert(notifications).values(insertValues).onConflictDoNothing()
+  );
+  const created = await withNotificationSqliteBusyRetry(() => findNotificationById(id));
   if (!created) {
     throw new Error(`Failed to retrieve newly created notification with id ${id}`);
   }

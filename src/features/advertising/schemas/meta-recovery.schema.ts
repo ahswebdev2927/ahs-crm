@@ -17,7 +17,8 @@ export type MetaSyncJobType = z.infer<typeof metaSyncJobTypeEnum>;
 
 export const metaTruncatedBackfillSchema = z.object({
   targetHighWaterMs: z.number().int().nonnegative(),
-  windowUntilMs: z.number().int().nonnegative(),
+  windowUntilMs: z.number().int().nonnegative().optional(),
+  afterCursor: z.string().trim().min(1).nullable().optional(),
 });
 
 export const metaFormReconciliationCheckpointSchema = z.object({

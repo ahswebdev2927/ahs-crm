@@ -31,6 +31,7 @@ export interface FetchMetaLeadsForFormParams {
   limit?: number;
   maxPages?: number;
   untilSeconds?: number;
+  afterCursor?: string;
 }
 
 const typedLeadSchema =
@@ -79,6 +80,7 @@ export async function fetchMetaLeadsForForm(
       operation: "form leads retrieval",
       limit: params.limit ?? META_LEAD_RETRIEVAL_FORM_PAGE_LIMIT,
       maxPages: params.maxPages ?? META_LEAD_RETRIEVAL_FORM_MAX_PAGES,
+      afterCursor: params.afterCursor,
     },
     typedLeadSchema
   );

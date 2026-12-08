@@ -179,8 +179,11 @@ export async function runMetaReconciliation(options?: {
           lookbackStartMs,
           checkpointMs > 0 ? checkpointMs - META_RECONCILIATION_OVERLAP_MS : lookbackStartMs
         );
+        const resumeAfterCursor = activeBackfill?.afterCursor ?? undefined;
         const untilSeconds =
-          activeBackfill && activeBackfill.windowUntilMs > 0
+          !resumeAfterCursor &&
+          activeBackfill?.windowUntilMs &&
+          activeBackfill.windowUntilMs > 0
             ? Math.max(1, Math.floor(activeBackfill.windowUntilMs / 1000))
             : undefined;
 
@@ -193,6 +196,7 @@ export async function runMetaReconciliation(options?: {
             graphApiVersion,
             maxPages: META_RECONCILIATION_MAX_PAGES_PER_FORM,
             untilSeconds,
+            afterCursor: resumeAfterCursor,
           });
 
           let maxCreatedTimeMs = 0;
@@ -256,26 +260,34 @@ export async function runMetaReconciliation(options?: {
               activeBackfill?.targetHighWaterMs ?? 0,
               maxCreatedTimeMs
             );
-            const nextWindowUntilMs =
-              activeBackfill && minCreatedTimeMs >= activeBackfill.windowUntilMs
-                ? Math.max(0, activeBackfill.windowUntilMs - 1000)
+            const nextCursor = fetched.nextCursor ?? null;
+            const prevUntilMs = activeBackfill?.windowUntilMs ?? 0;
+            const nextWindowUntilMs = nextCursor
+              ? minCreatedTimeMs
+              : activeBackfill && prevUntilMs > 0 && minCreatedTimeMs >= prevUntilMs
+                ? Math.max(0, prevUntilMs - 1000)
                 : minCreatedTimeMs;
 
             await appendMetaReconciliationLog(
               jobId,
               "warn",
-              `Form "${form.formName}" lead pagination truncated; preserving backfill window for next run.`,
+              `Form "${form.formName}" lead pagination truncated; preserving backfill state for next run.`,
               {
                 formId: form.formId,
                 externalFormId: form.externalFormId,
                 pagesFetched: fetched.pagesFetched,
                 itemsFetched: fetched.items.length,
+                hasNextCursor: Boolean(nextCursor),
                 nextWindowUntilMs,
                 sinceMs,
               }
             ).catch(() => {});
 
-            if (nextWindowUntilMs <= sinceMs) {
+            const pastLookbackWindow = nextCursor
+              ? minCreatedTimeMs < sinceMs
+              : nextWindowUntilMs <= sinceMs;
+
+            if (pastLookbackWindow) {
               await updateMetaFormReconciliationCheckpoint(form.formId, {
                 lastReconciledAt: nowMs,
                 lastLeadCreatedTime: targetHighWaterMs > 0 ? targetHighWaterMs : nowMs,
@@ -294,6 +306,7 @@ export async function runMetaReconciliation(options?: {
                 truncatedBackfill: {
                   targetHighWaterMs,
                   windowUntilMs: nextWindowUntilMs,
+                  afterCursor: nextCursor,
                 },
               });
             }
@@ -364,9 +377,39 @@ export async function runMetaReconciliation(options?: {
             }).catch(() => {});
           }
 
+          const clearedExpiredCursor =
+            errorCode === "META_PAGINATION_CURSOR_INVALID" && Boolean(resumeAfterCursor);
+
+          if (clearedExpiredCursor) {
+            await appendMetaReconciliationLog(
+              jobId,
+              "warn",
+              `Form "${form.formName}" pagination cursor rejected or expired; clearing cursor for fallback recovery.`,
+              {
+                formId: form.formId,
+                externalFormId: form.externalFormId,
+                errorCode,
+                hadCursor: true,
+                preservedWindowUntilMs: activeBackfill?.windowUntilMs ?? null,
+              }
+            ).catch(() => {});
+          }
+
           await updateMetaFormReconciliationCheckpoint(form.formId, {
             lastErrorCode: errorCode,
             lastErrorAt: nowMs,
+            ...(clearedExpiredCursor
+              ? {
+                  truncatedBackfill:
+                    activeBackfill?.windowUntilMs && activeBackfill.windowUntilMs > sinceMs
+                      ? {
+                          targetHighWaterMs: activeBackfill.targetHighWaterMs,
+                          windowUntilMs: activeBackfill.windowUntilMs,
+                          afterCursor: null,
+                        }
+                      : null,
+                }
+              : {}),
           }).catch(() => {});
 
           logger.warn(
