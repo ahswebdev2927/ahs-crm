@@ -202,6 +202,26 @@ export async function claimNextPendingMetaLeadRetrievalJob(input: {
         .limit(25);
 
       const excludedConnections = new Set(input.excludeConnectionIds ?? []);
+      const metaConns = await tx
+        .select({
+          id: adPlatformConnections.id,
+          metadata: adPlatformConnections.metadata,
+        })
+        .from(adPlatformConnections)
+        .where(eq(adPlatformConnections.platform, "meta"));
+
+      for (const conn of metaConns) {
+        if (!conn.metadata) continue;
+        try {
+          const parsed = JSON.parse(conn.metadata) as { rateLimitedUntil?: unknown };
+          if (typeof parsed.rateLimitedUntil === "number" && parsed.rateLimitedUntil > nowMs) {
+            excludedConnections.add(conn.id);
+          }
+        } catch {
+          // Ignore malformed connection metadata
+        }
+      }
+
       const dueJob = candidates.find((candidate) => {
         if (excludedConnections.size > 0 && candidate.metadata) {
           try {
@@ -738,7 +758,7 @@ export async function scheduleMetaLeadRetrievalRetryOrFail(input: {
   errorMessage: string;
   isRateLimited?: boolean;
   retryAfterMs?: number | null;
-}): Promise<{ outcome: "retrying" | "failed" | "lost_lock"; nextRetryCount: number }> {
+}): Promise<{ outcome: "retrying" | "failed" | "lost_lock"; nextRetryCount: number; backoffMs: number }> {
   const nowMs = Date.now();
   const now = new Date(nowMs);
   const nextRetryCount = input.currentRetryCount + 1;
@@ -779,7 +799,7 @@ export async function scheduleMetaLeadRetrievalRetryOrFail(input: {
         .returning({ id: adSyncJobs.id });
 
       if (updated.length === 0) {
-        return { outcome: "lost_lock", nextRetryCount };
+        return { outcome: "lost_lock", nextRetryCount, backoffMs };
       }
 
       if (!shouldRetry && input.webhookEventId) {
@@ -811,6 +831,7 @@ export async function scheduleMetaLeadRetrievalRetryOrFail(input: {
       return {
         outcome: shouldRetry ? "retrying" : "failed",
         nextRetryCount,
+        backoffMs,
       };
     })
   );

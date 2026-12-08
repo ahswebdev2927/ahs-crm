@@ -30,6 +30,7 @@ export interface FetchMetaLeadsForFormParams {
   graphApiVersion: string;
   limit?: number;
   maxPages?: number;
+  untilSeconds?: number;
 }
 
 const typedLeadSchema =
@@ -61,13 +62,20 @@ export async function fetchMetaLeadById(
 export async function fetchMetaLeadsForForm(
   params: FetchMetaLeadsForFormParams
 ): Promise<FetchMetaPaginatedResult<MetaGraphLeadResponse>> {
+  const queryParams: Record<string, string> = {
+    fields: META_LEAD_RETRIEVAL_FIELDS,
+  };
+  if (typeof params.untilSeconds === "number" && params.untilSeconds > 0) {
+    queryParams.until = String(Math.floor(params.untilSeconds));
+  }
+
   return fetchMetaGraphPaginated<MetaGraphLeadResponse>(
     {
       graphApiVersion: params.graphApiVersion,
       path: `/${params.formId}/leads`,
       accessToken: params.pageAccessToken,
       appSecret: params.appSecret,
-      params: { fields: META_LEAD_RETRIEVAL_FIELDS },
+      params: queryParams,
       operation: "form leads retrieval",
       limit: params.limit ?? META_LEAD_RETRIEVAL_FORM_PAGE_LIMIT,
       maxPages: params.maxPages ?? META_LEAD_RETRIEVAL_FORM_MAX_PAGES,

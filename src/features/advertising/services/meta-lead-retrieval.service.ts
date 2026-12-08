@@ -352,6 +352,25 @@ export async function processPendingMetaLeadRetrievalJobs(options?: {
         retryAfterMs: classified.retryAfterMs,
       });
 
+      if (classified.isRateLimited) {
+        const cooldownMs =
+          result.backoffMs > 0
+            ? result.backoffMs
+            : classified.retryAfterMs && classified.retryAfterMs > 0
+              ? classified.retryAfterMs
+              : 60_000;
+        const rateLimitNow = Date.now();
+        await markMetaConnectionHealthById({
+          connectionId: meta.connectionId,
+          status: "connected",
+          errorMessage: null,
+          metadataPatch: {
+            rateLimitedUntil: rateLimitNow + cooldownMs,
+            lastRateLimitAt: rateLimitNow,
+          },
+        }).catch(() => {});
+      }
+
       if (result.outcome === "retrying") {
         summary.retried += 1;
       } else if (result.outcome === "failed") {

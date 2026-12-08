@@ -1,7 +1,7 @@
 import crypto from "crypto";
 import { after, before, describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   activities,
@@ -23,12 +23,17 @@ import {
   META_RECONCILIATION_JOB_TYPE,
 } from "../constants/meta.constants";
 import { MetaGraphError } from "../providers/meta/meta-graph.client";
-import { backfillMissingIncomingLeadLinks } from "../repositories/meta-recovery.repository";
+import {
+  backfillMissingIncomingLeadLinks,
+  renewMetaReconciliationJobLease,
+} from "../repositories/meta-recovery.repository";
 import {
   getMetaConnectionHealth,
   retryMetaSyncJobs,
   runMetaReconciliation,
+  triggerManualMetaReconciliation,
 } from "./meta-recovery.service";
+import { processPendingMetaLeadRetrievalJobs } from "./meta-lead-retrieval.service";
 import { encryptSecret } from "../utils/encryption";
 
 const TEST_ROLE_ID = 999008;
@@ -51,14 +56,47 @@ async function ensureEnv() {
     process.env.META_TOKEN_ENCRYPTION_KEY || "0123456789abcdef0123456789abcdef";
 }
 
+function isTestSqliteBusy(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false;
+  const err = error as { code?: unknown; message?: unknown; cause?: unknown };
+  const code = typeof err.code === "string" ? err.code : "";
+  const msg = typeof err.message === "string" ? err.message : "";
+  if (code.includes("SQLITE_BUSY") || msg.includes("SQLITE_BUSY") || msg.includes("database is locked")) {
+    return true;
+  }
+  return err.cause ? isTestSqliteBusy(err.cause) : false;
+}
+
+async function withTestDbRetry<T>(fn: () => Promise<T>, maxAttempts = 8): Promise<T> {
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    try {
+      return await fn();
+    } catch (error) {
+      if (!isTestSqliteBusy(error) || attempt === maxAttempts) {
+        throw error;
+      }
+      await new Promise((r) => setTimeout(r, 50 * attempt));
+    }
+  }
+  throw new Error("Unreachable");
+}
+
 async function cleanup() {
+  const allTestLeadIds = [
+    TEST_EXT_LEAD_ID,
+    TEST_BACKFILL_LEAD_ID,
+    "leadgen_trunc_a",
+    "leadgen_trunc_b",
+    "leadgen_trunc_c",
+  ];
+
   const incomingRows = await db
     .select({ id: adIncomingLeads.id, crmLeadId: adIncomingLeads.crmLeadId })
     .from(adIncomingLeads)
     .where(
       and(
         eq(adIncomingLeads.platform, "meta"),
-        inArray(adIncomingLeads.externalLeadId, [TEST_EXT_LEAD_ID, TEST_BACKFILL_LEAD_ID])
+        inArray(adIncomingLeads.externalLeadId, allTestLeadIds)
       )
     );
 
@@ -76,7 +114,7 @@ async function cleanup() {
     .where(
       and(
         eq(adIncomingLeads.platform, "meta"),
-        inArray(adIncomingLeads.externalLeadId, [TEST_EXT_LEAD_ID, TEST_BACKFILL_LEAD_ID])
+        inArray(adIncomingLeads.externalLeadId, allTestLeadIds)
       )
     );
 
@@ -86,6 +124,15 @@ async function cleanup() {
       and(
         eq(adSyncJobs.platform, "meta"),
         inArray(adSyncJobs.jobType, [META_RECONCILIATION_JOB_TYPE])
+      )
+    );
+
+  await db
+    .delete(adSyncJobs)
+    .where(
+      and(
+        eq(adSyncJobs.platform, "meta"),
+        sql`json_extract(${adSyncJobs.metadata}, '$.connectionId') = ${TEST_CONN_ID}`
       )
     );
 
@@ -99,7 +146,7 @@ async function cleanup() {
   await db.delete(roles).where(eq(roles.id, TEST_ROLE_ID));
 }
 
-describe("Phase 2.8 — Meta Synchronization and Recovery Service", () => {
+describe("Phase 2.8 — Meta Synchronization and Recovery Service", { concurrency: 1 }, () => {
   before(async () => {
     await ensureEnv();
     await cleanup();
@@ -170,18 +217,20 @@ describe("Phase 2.8 — Meta Synchronization and Recovery Service", () => {
   });
 
   after(async () => {
-    await cleanup();
+    await new Promise((r) => setTimeout(r, 100));
+    await withTestDbRetry(() => cleanup());
   });
 
   it("reconciles missed leads via form polling without duplicates on rerun and updates checkpoint", async () => {
+    const uniqueSuffix = String(Date.now()).slice(-5);
     const mockLead = {
       id: TEST_EXT_LEAD_ID,
       created_time: new Date().toISOString(),
       form_id: TEST_EXT_FORM_ID,
       field_data: [
         { name: "full_name", values: ["Priya Sharma"] },
-        { name: "phone_number", values: ["+919876500111"] },
-        { name: "email", values: ["priya.rec@test.invalid"] },
+        { name: "phone_number", values: [`+9198765${uniqueSuffix}`] },
+        { name: "email", values: [`priya.rec.${uniqueSuffix}@test.invalid`] },
       ],
     };
 
@@ -194,7 +243,11 @@ describe("Phase 2.8 — Meta Synchronization and Recovery Service", () => {
 
     assert.equal(first.formBackfill.formsChecked, 1);
     assert.equal(first.formBackfill.leadsNewlyStaged, 1);
-    assert.equal(first.postBackfillProcessing.processed, 1);
+    assert.equal(
+      first.postBackfillProcessing.processed,
+      1,
+      JSON.stringify(first.postBackfillProcessing)
+    );
 
     const second = await runMetaReconciliation({
       source: "cron",
@@ -247,7 +300,10 @@ describe("Phase 2.8 — Meta Synchronization and Recovery Service", () => {
       status: "failed",
       retryCount: 3,
       errorMessage: "Transient Graph timeout",
-      metadata: JSON.stringify({ lastErrorCode: "META_GRAPH_API_TRANSIENT_ERROR" }),
+      metadata: JSON.stringify({
+        connectionId: TEST_CONN_ID,
+        lastErrorCode: "META_GRAPH_API_TRANSIENT_ERROR",
+      }),
     });
 
     const healthBefore = await getMetaConnectionHealth({
@@ -304,5 +360,207 @@ describe("Phase 2.8 — Meta Synchronization and Recovery Service", () => {
     assert.equal(health.connection?.status, "error");
     assert.equal(health.connection?.healthState, "permission_required");
     assert.equal(health.connection?.requiresReauthorization, true);
+  });
+
+  it("preserves queued manual reconciliation parameters (connectionId, lookbackHours, formId) when claimed by cron", async () => {
+    await db
+      .update(adPlatformConnections)
+      .set({ status: "connected", errorMessage: null, metadata: null })
+      .where(eq(adPlatformConnections.id, TEST_CONN_ID));
+
+    const queued = await triggerManualMetaReconciliation(TEST_ADMIN_ID, {
+      ownershipType: "client",
+      customerId: TEST_CUSTOMER_ID,
+      lookbackHours: 72,
+      formId: TEST_FORM_ID,
+    });
+    assert.equal(queued.alreadyQueued, false);
+
+    const summary = await runMetaReconciliation({
+      source: "cron",
+      fetchFormLeadsFn: async () => ({ items: [], truncated: false, pagesFetched: 1 }),
+    });
+
+    assert.equal(summary.jobId, queued.jobId);
+    assert.equal(summary.lookbackHours, 72);
+    assert.equal(summary.formBackfill.formsChecked, 1);
+  });
+
+  it("handles truncated pagination without skipping older leads and advances checkpoint only upon completion", async () => {
+    // Reset checkpoint
+    await db
+      .update(adLeadForms)
+      .set({ metadata: null })
+      .where(eq(adLeadForms.id, TEST_FORM_ID));
+
+    const tNewest = Date.now() - 60_000;
+    const tOlder = Date.now() - 180_000;
+
+    const leadA = {
+      id: "leadgen_trunc_a",
+      created_time: new Date(tNewest).toISOString(),
+      form_id: TEST_EXT_FORM_ID,
+      field_data: [{ name: "full_name", values: ["Trunc A"] }],
+    };
+    const leadB = {
+      id: "leadgen_trunc_b",
+      created_time: new Date(tOlder).toISOString(),
+      form_id: TEST_EXT_FORM_ID,
+      field_data: [{ name: "full_name", values: ["Trunc B"] }],
+    };
+
+    const capturedUntil: Array<number | undefined> = [];
+
+    // Run 1: truncated at leadA (tNewest)
+    const run1 = await runMetaReconciliation({
+      source: "cron",
+      connectionId: TEST_CONN_ID,
+      formId: TEST_FORM_ID,
+      fetchFormLeadsFn: async (p) => {
+        capturedUntil.push(p.untilSeconds);
+        return { items: [leadA], truncated: true, pagesFetched: 5 };
+      },
+    });
+    assert.equal(run1.formBackfill.leadsNewlyStaged, 1);
+    await new Promise((r) => setTimeout(r, 150));
+
+    const [formAfterRun1] = await db
+      .select({ metadata: adLeadForms.metadata })
+      .from(adLeadForms)
+      .where(eq(adLeadForms.id, TEST_FORM_ID))
+      .limit(1);
+    const meta1 = JSON.parse(formAfterRun1!.metadata!).reconciliation;
+    assert.equal(meta1.lastLeadCreatedTime, undefined);
+    assert.equal(meta1.truncatedBackfill.windowUntilMs, tNewest);
+
+    // Run 2: resumes with untilSeconds <= tNewest/1000 and completes with truncated: false
+    const run2 = await runMetaReconciliation({
+      source: "cron",
+      connectionId: TEST_CONN_ID,
+      formId: TEST_FORM_ID,
+      fetchFormLeadsFn: async (p) => {
+        capturedUntil.push(p.untilSeconds);
+        return { items: [leadA, leadB], truncated: false, pagesFetched: 1 };
+      },
+    });
+    assert.equal(run2.formBackfill.leadsNewlyStaged, 1); // leadA deduplicated, leadB newly staged
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(capturedUntil[0], undefined);
+    assert.ok(typeof capturedUntil[1] === "number" && capturedUntil[1] <= Math.floor(tNewest / 1000));
+
+    const [formAfterRun2] = await db
+      .select({ metadata: adLeadForms.metadata })
+      .from(adLeadForms)
+      .where(eq(adLeadForms.id, TEST_FORM_ID))
+      .limit(1);
+    const meta2 = JSON.parse(formAfterRun2!.metadata!).reconciliation;
+    assert.equal(meta2.truncatedBackfill, null);
+    assert.equal(meta2.lastLeadCreatedTime, tNewest);
+
+    // Clean up truncated test leads
+    const truncLeads = await db
+      .select({ id: adIncomingLeads.id, crmLeadId: adIncomingLeads.crmLeadId })
+      .from(adIncomingLeads)
+      .where(inArray(adIncomingLeads.externalLeadId, ["leadgen_trunc_a", "leadgen_trunc_b", "leadgen_trunc_c"]));
+    const truncCrmIds = truncLeads.map((r) => r.crmLeadId).filter((id): id is string => Boolean(id));
+    if (truncCrmIds.length > 0) {
+      await db.delete(activities).where(inArray(activities.leadId, truncCrmIds));
+      await db.delete(leads).where(inArray(leads.id, truncCrmIds));
+    }
+    await db
+      .delete(adIncomingLeads)
+      .where(inArray(adIncomingLeads.externalLeadId, ["leadgen_trunc_a", "leadgen_trunc_b", "leadgen_trunc_c"]));
+  });
+
+  it("scopes health snapshot aggregates to the requested connection and excludes unrelated failed jobs", async () => {
+    const otherJobId = "test-meta-rec-other-conn-job";
+    await db.insert(adSyncJobs).values({
+      id: otherJobId,
+      platform: "meta",
+      jobType: META_LEAD_RETRIEVAL_JOB_TYPE,
+      status: "failed",
+      retryCount: 2,
+      errorMessage: "Other connection error",
+      metadata: JSON.stringify({ connectionId: "unrelated-connection-id" }),
+    });
+
+    const health = await getMetaConnectionHealth({
+      ownershipType: "client",
+      customerId: TEST_CUSTOMER_ID,
+    });
+    assert.equal(
+      health.jobs.recentFailedJobs.some((j) => j.id === otherJobId),
+      false
+    );
+
+    await db.delete(adSyncJobs).where(eq(adSyncJobs.id, otherJobId));
+  });
+
+  it("persists rateLimitedUntil cooldown on retrieval rate limit and prevents subsequent claiming until expiry", async () => {
+    const rlJobId = "test-meta-rec-rl-job";
+    await db.insert(adSyncJobs).values({
+      id: rlJobId,
+      platform: "meta",
+      jobType: META_LEAD_RETRIEVAL_JOB_TYPE,
+      status: "pending",
+      metadata: JSON.stringify({
+        connectionId: TEST_CONN_ID,
+        accountId: TEST_PAGE_ID,
+        pageId: "ext_page_rec_999",
+        leadgenId: "leadgen_rl_missing",
+      }),
+    });
+
+    // Simulate active rate limit cooldown on TEST_CONN_ID
+    await db
+      .update(adPlatformConnections)
+      .set({
+        status: "connected",
+        metadata: JSON.stringify({ rateLimitedUntil: Date.now() + 60_000 }),
+      })
+      .where(eq(adPlatformConnections.id, TEST_CONN_ID));
+
+    const duringCooldown = await processPendingMetaLeadRetrievalJobs({
+      limit: 5,
+      autoProcess: false,
+    });
+    assert.equal(duringCooldown.claimed, 0);
+
+    // Clean up
+    await db.delete(adSyncJobs).where(eq(adSyncJobs.id, rlJobId));
+    await db
+      .update(adPlatformConnections)
+      .set({ metadata: null })
+      .where(eq(adPlatformConnections.id, TEST_CONN_ID));
+  });
+
+  it("prevents stale worker from renewing reconciliation lease owned by a newer worker", async () => {
+    const lockJobId = "test-meta-rec-lease-job";
+    await withTestDbRetry(() =>
+      db.insert(adSyncJobs).values({
+        id: lockJobId,
+        platform: "meta",
+        jobType: META_RECONCILIATION_JOB_TYPE,
+        status: "running",
+        lockOwnerId: "newer-worker-owner",
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+      })
+    );
+
+    const staleRenew = await renewMetaReconciliationJobLease(
+      lockJobId,
+      "stale-worker-owner",
+      60_000
+    );
+    assert.equal(staleRenew, false);
+
+    const validRenew = await renewMetaReconciliationJobLease(
+      lockJobId,
+      "newer-worker-owner",
+      60_000
+    );
+    assert.equal(validRenew, true);
+
+    await db.delete(adSyncJobs).where(eq(adSyncJobs.id, lockJobId));
   });
 });

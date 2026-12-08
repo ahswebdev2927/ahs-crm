@@ -15,13 +15,32 @@ export const metaSyncJobTypeEnum = z.enum([
 
 export type MetaSyncJobType = z.infer<typeof metaSyncJobTypeEnum>;
 
+export const metaTruncatedBackfillSchema = z.object({
+  targetHighWaterMs: z.number().int().nonnegative(),
+  windowUntilMs: z.number().int().nonnegative(),
+});
+
 export const metaFormReconciliationCheckpointSchema = z.object({
   lastReconciledAt: z.number().int().nonnegative().optional(),
   lastLeadCreatedTime: z.number().int().nonnegative().optional(),
   lastFetchedCount: z.number().int().nonnegative().optional(),
   lastErrorCode: z.string().nullable().optional(),
   lastErrorAt: z.number().int().nonnegative().nullable().optional(),
+  truncatedBackfill: metaTruncatedBackfillSchema.nullable().optional(),
 });
+
+export const metaReconciliationJobMetadataSchema = z
+  .object({
+    connectionId: z.string().trim().min(1).nullable().optional(),
+    lookbackHours: z.coerce.number().int().min(1).max(168).nullable().optional(),
+    formId: z.string().trim().min(1).nullable().optional(),
+    source: z.enum(["cron", "manual"]).optional(),
+  })
+  .passthrough();
+
+export type MetaReconciliationJobMetadata = z.infer<
+  typeof metaReconciliationJobMetadataSchema
+>;
 
 export type MetaFormReconciliationCheckpoint = z.infer<
   typeof metaFormReconciliationCheckpointSchema

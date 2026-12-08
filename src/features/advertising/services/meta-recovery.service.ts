@@ -26,19 +26,22 @@ import {
 } from "../repositories/meta-lead-retrieval.repository";
 import {
   acquireMetaReconciliationJobLock,
+  appendMetaReconciliationLog,
   backfillMissingIncomingLeadLinks,
   enqueueMetaReconciliationJob,
   finalizeMetaReconciliationJob,
   findActiveMetaFormsForReconciliation,
   getMetaIntegrationHealthSnapshot,
+  renewMetaReconciliationJobLease,
   requeueFailedMetaSyncJobs,
   updateMetaFormReconciliationCheckpoint,
   type MetaIntegrationHealthSnapshot,
 } from "../repositories/meta-recovery.repository";
-import type {
-  MetaHealthQuery,
-  MetaReconcileRequest,
-  MetaRetryJobsRequest,
+import {
+  metaReconciliationJobMetadataSchema,
+  type MetaHealthQuery,
+  type MetaReconcileRequest,
+  type MetaRetryJobsRequest,
 } from "../schemas/meta-recovery.schema";
 import { decryptSecret } from "../utils/encryption";
 import { normalizeMetaLeadPayload } from "./lead-normalizer.service";
@@ -92,21 +95,33 @@ export async function runMetaReconciliation(options?: {
   fetchFormLeadsFn?: typeof fetchMetaLeadsForForm;
 }): Promise<MetaReconciliationRunSummary> {
   const source = options?.source ?? "cron";
-  const lookbackHours = options?.lookbackHours ?? getMetaReconciliationLookbackHours();
   const intervalMinutes = getMetaReconciliationIntervalMinutes();
   const lockOwnerId = `meta-reconcile:${crypto.randomUUID()}`;
 
-  const { jobId, recoveredStaleLock } = await acquireMetaReconciliationJobLock({
+  const { jobId, recoveredStaleLock, claimedMetadata } = await acquireMetaReconciliationJobLock({
     lockOwnerId,
     leaseTtlMs: META_RECONCILIATION_LEASE_TTL_MS,
     connectionId: options?.connectionId ?? null,
     source,
     metadata: {
-      lookbackHours,
+      lookbackHours: options?.lookbackHours ?? null,
       intervalMinutes,
       formId: options?.formId ?? null,
     },
   });
+
+  const parsedClaimedMeta = claimedMetadata
+    ? metaReconciliationJobMetadataSchema.safeParse(claimedMetadata)
+    : null;
+  const claimedParams = parsedClaimedMeta?.success ? parsedClaimedMeta.data : null;
+
+  const effectiveConnectionId =
+    options?.connectionId ?? claimedParams?.connectionId ?? undefined;
+  const effectiveFormId = options?.formId ?? claimedParams?.formId ?? undefined;
+  const lookbackHours =
+    options?.lookbackHours ??
+    claimedParams?.lookbackHours ??
+    getMetaReconciliationLookbackHours();
 
   try {
     // 1. Drain due retrieval & processing retry jobs (and recover stale locks)
@@ -121,8 +136,8 @@ export async function runMetaReconciliation(options?: {
 
     // 2. Poll active forms on connected Pages within the configurable overlapping lookback window
     const forms = await findActiveMetaFormsForReconciliation({
-      connectionId: options?.connectionId,
-      formId: options?.formId,
+      connectionId: effectiveConnectionId,
+      formId: effectiveFormId,
       limit: META_RECONCILIATION_MAX_FORMS_PER_RUN,
     });
 
@@ -144,12 +159,30 @@ export async function runMetaReconciliation(options?: {
           continue;
         }
 
+        const leaseRenewed = await renewMetaReconciliationJobLease(
+          jobId,
+          lockOwnerId,
+          META_RECONCILIATION_LEASE_TTL_MS
+        );
+        if (!leaseRenewed) {
+          throw new AppError(
+            "Meta reconciliation job lease lost; stopping execution.",
+            409,
+            "META_JOB_LEASE_LOST"
+          );
+        }
+
         formsChecked += 1;
         const checkpointMs = form.checkpoint.lastLeadCreatedTime ?? 0;
+        const activeBackfill = form.checkpoint.truncatedBackfill ?? null;
         const sinceMs = Math.max(
           lookbackStartMs,
           checkpointMs > 0 ? checkpointMs - META_RECONCILIATION_OVERLAP_MS : lookbackStartMs
         );
+        const untilSeconds =
+          activeBackfill && activeBackfill.windowUntilMs > 0
+            ? Math.max(1, Math.floor(activeBackfill.windowUntilMs / 1000))
+            : undefined;
 
         try {
           const pageAccessToken = decryptSecret(form.encryptedPageAccessToken);
@@ -159,9 +192,11 @@ export async function runMetaReconciliation(options?: {
             appSecret: envConfig.META_APP_SECRET,
             graphApiVersion,
             maxPages: META_RECONCILIATION_MAX_PAGES_PER_FORM,
+            untilSeconds,
           });
 
-          let maxCreatedTimeMs = checkpointMs;
+          let maxCreatedTimeMs = 0;
+          let minCreatedTimeMs = Number.POSITIVE_INFINITY;
           let formNewStaged = 0;
 
           for (const rawLead of fetched.items) {
@@ -171,6 +206,9 @@ export async function runMetaReconciliation(options?: {
             const leadCreatedMs = Number.isFinite(parsedCreatedMs) ? parsedCreatedMs : nowMs;
             if (leadCreatedMs > maxCreatedTimeMs) {
               maxCreatedTimeMs = leadCreatedMs;
+            }
+            if (leadCreatedMs < minCreatedTimeMs) {
+              minCreatedTimeMs = leadCreatedMs;
             }
             if (leadCreatedMs < sinceMs) {
               continue;
@@ -212,13 +250,68 @@ export async function runMetaReconciliation(options?: {
             }
           }
 
-          await updateMetaFormReconciliationCheckpoint(form.formId, {
-            lastReconciledAt: nowMs,
-            lastLeadCreatedTime: maxCreatedTimeMs > 0 ? maxCreatedTimeMs : nowMs,
-            lastFetchedCount: formNewStaged,
-            lastErrorCode: null,
-            lastErrorAt: null,
-          });
+          if (fetched.truncated && Number.isFinite(minCreatedTimeMs)) {
+            const targetHighWaterMs = Math.max(
+              checkpointMs,
+              activeBackfill?.targetHighWaterMs ?? 0,
+              maxCreatedTimeMs
+            );
+            const nextWindowUntilMs =
+              activeBackfill && minCreatedTimeMs >= activeBackfill.windowUntilMs
+                ? Math.max(0, activeBackfill.windowUntilMs - 1000)
+                : minCreatedTimeMs;
+
+            await appendMetaReconciliationLog(
+              jobId,
+              "warn",
+              `Form "${form.formName}" lead pagination truncated; preserving backfill window for next run.`,
+              {
+                formId: form.formId,
+                externalFormId: form.externalFormId,
+                pagesFetched: fetched.pagesFetched,
+                itemsFetched: fetched.items.length,
+                nextWindowUntilMs,
+                sinceMs,
+              }
+            ).catch(() => {});
+
+            if (nextWindowUntilMs <= sinceMs) {
+              await updateMetaFormReconciliationCheckpoint(form.formId, {
+                lastReconciledAt: nowMs,
+                lastLeadCreatedTime: targetHighWaterMs > 0 ? targetHighWaterMs : nowMs,
+                lastFetchedCount: formNewStaged,
+                lastErrorCode: null,
+                lastErrorAt: null,
+                truncatedBackfill: null,
+              });
+            } else {
+              await updateMetaFormReconciliationCheckpoint(form.formId, {
+                lastReconciledAt: nowMs,
+                lastLeadCreatedTime: form.checkpoint.lastLeadCreatedTime,
+                lastFetchedCount: formNewStaged,
+                lastErrorCode: null,
+                lastErrorAt: null,
+                truncatedBackfill: {
+                  targetHighWaterMs,
+                  windowUntilMs: nextWindowUntilMs,
+                },
+              });
+            }
+          } else {
+            const completedHighWaterMs = Math.max(
+              checkpointMs,
+              activeBackfill?.targetHighWaterMs ?? 0,
+              maxCreatedTimeMs
+            );
+            await updateMetaFormReconciliationCheckpoint(form.formId, {
+              lastReconciledAt: nowMs,
+              lastLeadCreatedTime: completedHighWaterMs > 0 ? completedHighWaterMs : nowMs,
+              lastFetchedCount: formNewStaged,
+              lastErrorCode: null,
+              lastErrorAt: null,
+              truncatedBackfill: null,
+            });
+          }
         } catch (error) {
           formsFailed += 1;
           const errorCode =
@@ -299,7 +392,7 @@ export async function runMetaReconciliation(options?: {
           })
         : { claimed: 0, processed: 0, duplicates: 0 };
 
-    const metadataBackfill = await backfillMissingIncomingLeadLinks(options?.connectionId);
+    const metadataBackfill = await backfillMissingIncomingLeadLinks(effectiveConnectionId);
 
     const summary: MetaReconciliationRunSummary = {
       jobId,

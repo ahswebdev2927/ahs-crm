@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { and, count, desc, eq, inArray, isNull, or } from "drizzle-orm";
+import { and, count, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   adAdGroups,
@@ -90,7 +90,11 @@ export async function acquireMetaReconciliationJobLock(input: {
   connectionId?: string | null;
   source: "cron" | "manual";
   metadata?: Record<string, unknown>;
-}): Promise<{ jobId: string; recoveredStaleLock: boolean }> {
+}): Promise<{
+  jobId: string;
+  recoveredStaleLock: boolean;
+  claimedMetadata: Record<string, unknown> | null;
+}> {
   const nowMs = Date.now();
   const now = new Date(nowMs);
   const leaseExpiresAt = new Date(nowMs + input.leaseTtlMs);
@@ -165,10 +169,16 @@ export async function acquireMetaReconciliationJobLock(input: {
       .limit(1);
 
     if (pendingJob) {
-      const merged = mergeJsonObject(pendingJob.metadata, {
-        source: input.source,
-        ...(input.metadata ?? {}),
-      });
+      const existingMeta = parseJsonObject(pendingJob.metadata);
+      const explicitPatch: Record<string, unknown> = { source: input.source };
+      if (input.metadata) {
+        for (const [key, val] of Object.entries(input.metadata)) {
+          if (val !== null && val !== undefined) {
+            explicitPatch[key] = val;
+          }
+        }
+      }
+      const merged = JSON.stringify({ ...existingMeta, ...explicitPatch });
       await tx
         .update(adSyncJobs)
         .set({
@@ -182,7 +192,11 @@ export async function acquireMetaReconciliationJobLock(input: {
         })
         .where(eq(adSyncJobs.id, pendingJob.id));
 
-      return { jobId: pendingJob.id, recoveredStaleLock };
+      return {
+        jobId: pendingJob.id,
+        recoveredStaleLock,
+        claimedMetadata: existingMeta,
+      };
     }
 
     const jobId = crypto.randomUUID();
@@ -204,8 +218,53 @@ export async function acquireMetaReconciliationJobLock(input: {
       updatedAt: now,
     });
 
-    return { jobId, recoveredStaleLock };
+    return { jobId, recoveredStaleLock, claimedMetadata: null };
   }));
+}
+
+export async function renewMetaReconciliationJobLease(
+  jobId: string,
+  lockOwnerId: string,
+  leaseTtlMs: number
+): Promise<boolean> {
+  const nowMs = Date.now();
+  const updated = await withSqliteBusyRetry(() =>
+    db
+      .update(adSyncJobs)
+      .set({
+        heartbeatAt: new Date(nowMs),
+        leaseExpiresAt: new Date(nowMs + leaseTtlMs),
+        updatedAt: new Date(nowMs),
+      })
+      .where(
+        and(
+          eq(adSyncJobs.id, jobId),
+          eq(adSyncJobs.lockOwnerId, lockOwnerId),
+          eq(adSyncJobs.status, "running")
+        )
+      )
+      .returning({ id: adSyncJobs.id })
+  );
+
+  return updated.length === 1;
+}
+
+export async function appendMetaReconciliationLog(
+  syncJobId: string,
+  level: "info" | "warn" | "error",
+  message: string,
+  context?: Record<string, unknown>
+): Promise<void> {
+  await withSqliteBusyRetry(() =>
+    db.insert(adSyncLogs).values({
+      id: crypto.randomUUID(),
+      syncJobId,
+      level,
+      message,
+      context: context ? JSON.stringify(context) : null,
+      createdAt: new Date(),
+    })
+  );
 }
 
 export async function finalizeMetaReconciliationJob(input: {
@@ -818,13 +877,39 @@ export async function getMetaIntegrationHealthSnapshot(
     }
   }
 
+  if (!conn) {
+    return {
+      connection: null,
+      webhook: {
+        totalEvents: 0,
+        failedEvents: 0,
+        lastEventAt: null,
+      },
+      sync: {
+        lastMetadataSyncAt: null,
+        lastMetadataSyncStatus: null,
+        lastReconciliationAt: null,
+        lastReconciliationStatus: null,
+      },
+      leads: {
+        missingMetadataCount: 0,
+        failedCount: 0,
+        quarantinedCount: 0,
+      },
+      jobs: {
+        countsByType: {},
+        recentFailedJobs: [],
+      },
+    };
+  }
+
   const webhookTotals = await db
     .select({
       status: adWebhookEvents.status,
       total: count(),
     })
     .from(adWebhookEvents)
-    .where(eq(adWebhookEvents.platform, "meta"))
+    .where(and(eq(adWebhookEvents.platform, "meta"), eq(adWebhookEvents.connectionId, conn.id)))
     .groupBy(adWebhookEvents.status);
 
   let totalEvents = 0;
@@ -838,9 +923,11 @@ export async function getMetaIntegrationHealthSnapshot(
   const [lastWebhook] = await db
     .select({ createdAt: adWebhookEvents.createdAt })
     .from(adWebhookEvents)
-    .where(eq(adWebhookEvents.platform, "meta"))
+    .where(and(eq(adWebhookEvents.platform, "meta"), eq(adWebhookEvents.connectionId, conn.id)))
     .orderBy(desc(adWebhookEvents.createdAt))
     .limit(1);
+
+  const jobConnectionFilter = sql`json_extract(${adSyncJobs.metadata}, '$.connectionId') = ${conn.id}`;
 
   const [lastMetadataSync] = await db
     .select({
@@ -849,7 +936,13 @@ export async function getMetaIntegrationHealthSnapshot(
       startedAt: adSyncJobs.startedAt,
     })
     .from(adSyncJobs)
-    .where(and(eq(adSyncJobs.platform, "meta"), eq(adSyncJobs.jobType, META_SYNC_JOB_TYPE)))
+    .where(
+      and(
+        eq(adSyncJobs.platform, "meta"),
+        eq(adSyncJobs.jobType, META_SYNC_JOB_TYPE),
+        jobConnectionFilter
+      )
+    )
     .orderBy(desc(adSyncJobs.createdAt))
     .limit(1);
 
@@ -861,7 +954,11 @@ export async function getMetaIntegrationHealthSnapshot(
     })
     .from(adSyncJobs)
     .where(
-      and(eq(adSyncJobs.platform, "meta"), eq(adSyncJobs.jobType, META_RECONCILIATION_JOB_TYPE))
+      and(
+        eq(adSyncJobs.platform, "meta"),
+        eq(adSyncJobs.jobType, META_RECONCILIATION_JOB_TYPE),
+        or(jobConnectionFilter, sql`json_extract(${adSyncJobs.metadata}, '$.connectionId') IS NULL`)
+      )
     )
     .orderBy(desc(adSyncJobs.createdAt))
     .limit(1);
@@ -872,6 +969,7 @@ export async function getMetaIntegrationHealthSnapshot(
     .where(
       and(
         eq(adIncomingLeads.platform, "meta"),
+        eq(adIncomingLeads.connectionId, conn.id),
         or(isNull(adIncomingLeads.campaignId), isNull(adIncomingLeads.formId))
       )
     );
@@ -885,6 +983,7 @@ export async function getMetaIntegrationHealthSnapshot(
     .where(
       and(
         eq(adIncomingLeads.platform, "meta"),
+        eq(adIncomingLeads.connectionId, conn.id),
         inArray(adIncomingLeads.status, ["failed", "quarantined"])
       )
     )
@@ -907,6 +1006,7 @@ export async function getMetaIntegrationHealthSnapshot(
     .where(
       and(
         eq(adSyncJobs.platform, "meta"),
+        jobConnectionFilter,
         inArray(adSyncJobs.jobType, [
           META_LEAD_RETRIEVAL_JOB_TYPE,
           META_LEAD_PROCESSING_JOB_TYPE,
@@ -935,7 +1035,13 @@ export async function getMetaIntegrationHealthSnapshot(
       updatedAt: adSyncJobs.updatedAt,
     })
     .from(adSyncJobs)
-    .where(and(eq(adSyncJobs.platform, "meta"), eq(adSyncJobs.status, "failed")))
+    .where(
+      and(
+        eq(adSyncJobs.platform, "meta"),
+        eq(adSyncJobs.status, "failed"),
+        jobConnectionFilter
+      )
+    )
     .orderBy(desc(adSyncJobs.updatedAt))
     .limit(15);
 

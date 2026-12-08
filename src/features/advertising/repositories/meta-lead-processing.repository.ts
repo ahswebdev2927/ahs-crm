@@ -29,7 +29,7 @@ function isSqliteBusyError(error: unknown): boolean {
 
 export async function withMetaProcessingSqliteRetry<T>(
   fn: () => Promise<T>,
-  maxAttempts = 6
+  maxAttempts = 10
 ): Promise<T> {
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     try {
