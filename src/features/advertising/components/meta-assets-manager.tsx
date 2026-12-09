@@ -31,11 +31,13 @@ import type { MetaPageWebhookSubscription } from "../schemas/meta-discovery.sche
 interface MetaAssetsManagerProps {
   initialConnectionStatus: "connected" | "disconnected" | "expired" | "error" | "missing";
   canManage: boolean;
+  embedded?: boolean;
 }
 
 export function MetaAssetsManager({
   initialConnectionStatus,
   canManage,
+  embedded = false,
 }: MetaAssetsManagerProps) {
   const router = useRouter();
   const [discovery, setDiscovery] = React.useState<MetaDiscoveryResult | null>(null);
@@ -382,34 +384,58 @@ export function MetaAssetsManager({
   return (
     <div className="space-y-6">
       {/* Header Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="flex items-center gap-3">
-          <Link href="/advertising/integrations">
-            <Button variant="outline" size="sm" className="text-xs gap-1.5">
-              <ArrowLeft className="h-3.5 w-3.5" />
-              <span>Integrations</span>
+      {!embedded ? (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Link href="/advertising/integrations">
+              <Button variant="outline" size="sm" className="text-xs gap-1.5">
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>Integrations</span>
+              </Button>
+            </Link>
+            <div>
+              <h1 className="text-lg font-semibold tracking-tight">Meta Connected Assets</h1>
+              <p className="text-xs text-muted-foreground">
+                Select AHS Facebook Pages and Ad Accounts to enable for campaign sync and Lead Ads retrieval.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <Link href="/advertising/campaigns">
+              <Button variant="outline" size="sm" className="text-xs gap-1.5">
+                <span>Campaigns & Sync</span>
+                <ExternalLink className="h-3.5 w-3.5" />
+              </Button>
+            </Link>
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="text-xs gap-1.5 shrink-0"
+              onClick={() => void loadDiscovery()}
+              disabled={isLoading || isSaving}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? "animate-spin" : ""}`} />
+              <span>Refresh Discovery</span>
             </Button>
-          </Link>
-          <div>
-            <h1 className="text-lg font-semibold tracking-tight">Meta Connected Assets</h1>
-            <p className="text-xs text-muted-foreground">
-              Select AHS Facebook Pages and Ad Accounts to enable for campaign sync and Lead Ads retrieval.
-            </p>
           </div>
         </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <Link href="/advertising/campaigns">
-            <Button variant="outline" size="sm" className="text-xs gap-1.5">
-              <span>Campaigns & Sync</span>
-              <ExternalLink className="h-3.5 w-3.5" />
-            </Button>
-          </Link>
+      ) : (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold tracking-tight">
+              Asset Discovery &amp; Webhook Subscriptions
+            </h2>
+            <p className="text-xs text-muted-foreground">
+              Select AHS Facebook Pages and Ad Accounts and manage per-page Lead Ads webhooks.
+            </p>
+          </div>
           <Button
             type="button"
             variant="outline"
             size="sm"
-            className="text-xs gap-1.5 shrink-0"
+            className="text-xs gap-1.5 shrink-0 self-start sm:self-auto"
             onClick={() => void loadDiscovery()}
             disabled={isLoading || isSaving}
           >
@@ -417,7 +443,7 @@ export function MetaAssetsManager({
             <span>Refresh Discovery</span>
           </Button>
         </div>
-      </div>
+      )}
 
       {/* Feedback & Safeguard Alerts */}
       {saveSuccess && (

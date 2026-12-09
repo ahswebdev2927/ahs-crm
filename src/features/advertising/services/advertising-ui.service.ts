@@ -12,6 +12,7 @@ import type { IncomingLeadQueryInput } from "../schemas/advertising.schema";
 import { metaConnectionMetadataSchema } from "../schemas/meta-oauth.schema";
 import { findConnectedMetaAssetsSummary } from "../repositories/meta-asset.repository";
 import { getMetaWebhookStatusSummary } from "../repositories/meta-webhook.repository";
+import { getMetaIntegrationHealthSnapshot } from "../repositories/meta-recovery.repository";
 import { isMetaWebhookConfigured } from "./meta-webhook.service";
 
 export interface AdvertisingOverviewMetrics {
@@ -229,10 +230,22 @@ export async function getPlatformConnectionsList() {
     .orderBy(adPlatformConnections.platform);
 
   const ahsScope = { ownershipType: "ahs" as const, customerId: null };
-  const [ahsMetaSummary, ahsWebhookSummary] = await Promise.all([
+  const [ahsMetaSummary, ahsWebhookSummary, ahsHealthSnapshot] = await Promise.all([
     findConnectedMetaAssetsSummary(ahsScope),
     getMetaWebhookStatusSummary(ahsScope, isMetaWebhookConfigured()),
+    getMetaIntegrationHealthSnapshot(ahsScope),
   ]);
+
+  const ahsHealthSummary = ahsHealthSnapshot.connection
+    ? {
+        healthState: ahsHealthSnapshot.connection.healthState,
+        failedJobsCount: ahsHealthSnapshot.jobs.recentFailedJobs.length,
+        failedLeadsCount: ahsHealthSnapshot.leads.failedCount,
+        lastSyncAt:
+          ahsHealthSnapshot.sync.lastReconciliationAt ??
+          ahsHealthSnapshot.sync.lastMetadataSyncAt,
+      }
+    : null;
 
   return rows.map(({ metadata: rawMetadata, ...rest }) => {
     let safeMeta: {
@@ -266,11 +279,17 @@ export async function getPlatformConnectionsList() {
         ? ahsWebhookSummary
         : null;
 
+    const healthSummary =
+      rest.platform === "meta" && rest.ownershipType === "ahs"
+        ? ahsHealthSummary
+        : null;
+
     return {
       ...rest,
       meta: safeMeta,
       connectedAssets,
       webhookSummary,
+      healthSummary,
     };
   });
 }

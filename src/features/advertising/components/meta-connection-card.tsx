@@ -48,6 +48,19 @@ export interface MetaWebhookSummaryData {
   lastEventAt: Date | string | null;
 }
 
+export interface MetaHealthSummaryData {
+  healthState:
+    | "healthy"
+    | "rate_limited"
+    | "expired"
+    | "permission_required"
+    | "error"
+    | "disconnected";
+  failedJobsCount: number;
+  failedLeadsCount: number;
+  lastSyncAt: Date | string | null;
+}
+
 export interface MetaConnectionCardData {
   id: string;
   name: string;
@@ -66,6 +79,7 @@ export interface MetaConnectionCardData {
     adAccounts: Array<{ id: string; externalAccountId: string; name: string; currency: string }>;
   } | null;
   webhookSummary?: MetaWebhookSummaryData | null;
+  healthSummary?: MetaHealthSummaryData | null;
 }
 
 interface MetaConnectionCardProps {
@@ -109,6 +123,47 @@ function formatDateTimeLabel(value: Date | string | number | null): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+function renderHealthBadge(healthState: MetaHealthSummaryData["healthState"]) {
+  switch (healthState) {
+    case "healthy":
+      return (
+        <Badge className="bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30 text-[10px]">
+          Healthy
+        </Badge>
+      );
+    case "rate_limited":
+      return (
+        <Badge className="bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30 text-[10px]">
+          Rate Limited
+        </Badge>
+      );
+    case "expired":
+      return (
+        <Badge variant="destructive" className="text-[10px]">
+          Token Expired
+        </Badge>
+      );
+    case "permission_required":
+      return (
+        <Badge variant="destructive" className="text-[10px]">
+          Permission Required
+        </Badge>
+      );
+    case "error":
+      return (
+        <Badge variant="destructive" className="text-[10px]">
+          Error
+        </Badge>
+      );
+    default:
+      return (
+        <Badge variant="secondary" className="text-[10px]">
+          Disconnected
+        </Badge>
+      );
+  }
 }
 
 export function MetaConnectionCard({
@@ -348,21 +403,54 @@ export function MetaConnectionCard({
             </div>
           )}
 
+          {connection?.healthSummary && (
+            <div className="p-3 rounded-lg border border-border/60 bg-muted/15 space-y-2 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-medium text-foreground">Integration Health</span>
+                {renderHealthBadge(connection.healthSummary.healthState)}
+              </div>
+              <div className="flex justify-between gap-2 text-[11px]">
+                <span className="text-muted-foreground">Failed Jobs:</span>
+                <span
+                  className={`font-medium ${
+                    connection.healthSummary.failedJobsCount > 0
+                      ? "text-destructive"
+                      : "text-foreground"
+                  }`}
+                >
+                  {connection.healthSummary.failedJobsCount}
+                </span>
+              </div>
+              {connection.healthSummary.failedLeadsCount > 0 && (
+                <div className="flex justify-between gap-2 text-[11px]">
+                  <span className="text-muted-foreground">Failed Leads:</span>
+                  <span className="font-medium text-amber-700 dark:text-amber-400">
+                    {connection.healthSummary.failedLeadsCount}
+                  </span>
+                </div>
+              )}
+              <div className="flex justify-between gap-2 text-[11px]">
+                <span className="text-muted-foreground">Last Sync:</span>
+                <span className="font-medium text-right">
+                  {formatDateTimeLabel(connection.healthSummary.lastSyncAt)}
+                </span>
+              </div>
+            </div>
+          )}
+
           {canManage ? (
             <div className="space-y-2">
-              {isConnected && (
-                <Link href="/advertising/integrations/meta" className="block">
-                  <Button
-                    type="button"
-                    variant="default"
-                    size="sm"
-                    className="w-full text-xs justify-between"
-                  >
-                    <span>Manage Connected Assets</span>
-                    <Settings2 className="h-3.5 w-3.5" />
-                  </Button>
-                </Link>
-              )}
+              <Link href="/advertising/integrations/meta" className="block">
+                <Button
+                  type="button"
+                  variant="default"
+                  size="sm"
+                  className="w-full text-xs justify-between"
+                >
+                  <span>Manage Integration</span>
+                  <Settings2 className="h-3.5 w-3.5" />
+                </Button>
+              </Link>
 
               <div className="flex items-center gap-2">
               <a href="/api/integrations/meta/connect" className="flex-1">
@@ -404,9 +492,22 @@ export function MetaConnectionCard({
               </div>
             </div>
           ) : (
-            <p className="text-[11px] text-muted-foreground">
-              Requires <code className="font-mono">advertising:manage</code> permission to connect or disconnect.
-            </p>
+            <div className="space-y-2">
+              <Link href="/advertising/integrations/meta" className="block">
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  className="w-full text-xs justify-between"
+                >
+                  <span>View Integration Health</span>
+                  <Settings2 className="h-3.5 w-3.5" />
+                </Button>
+              </Link>
+              <p className="text-[11px] text-muted-foreground">
+                Requires <code className="font-mono">advertising:manage</code> permission to connect or modify assets.
+              </p>
+            </div>
           )}
         </CardContent>
       </Card>
