@@ -1,5 +1,30 @@
 import type { MetaIntegrationHealthSnapshot } from "../repositories/meta-recovery.repository";
 
+export const META_WORKSPACE_TABS = [
+  "overview",
+  "assets",
+  "campaigns",
+  "activity",
+] as const;
+
+export type MetaWorkspaceTab = (typeof META_WORKSPACE_TABS)[number];
+
+export function normalizeMetaWorkspaceTab(
+  value: string | null | undefined
+): MetaWorkspaceTab {
+  if (!value) return "overview";
+  const normalized = value.trim().toLowerCase();
+  if (
+    normalized === "overview" ||
+    normalized === "assets" ||
+    normalized === "campaigns" ||
+    normalized === "activity"
+  ) {
+    return normalized;
+  }
+  return "overview";
+}
+
 /**
  * Serialized health snapshot safe for Server -> Client props and API JSON responses.
  * Date fields may arrive as Date instances (SSR) or ISO strings (JSON).

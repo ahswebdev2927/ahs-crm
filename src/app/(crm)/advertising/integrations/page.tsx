@@ -12,7 +12,6 @@ import {
   FileSpreadsheet,
   CheckCircle2,
   ExternalLink,
-  ShieldCheck,
   Lock,
 } from "lucide-react";
 
@@ -49,27 +48,21 @@ export default async function IntegrationsPage({ searchParams }: IntegrationsPag
   const oauthReason = typeof resolvedParams.reason === "string" ? resolvedParams.reason : null;
 
   return (
-    <div className="space-y-6">
-      {/* Security & Token Architecture Banner */}
-      <Card className="border-border/80 bg-muted/20 shadow-2xs">
-        <CardContent className="py-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="h-9 w-9 rounded-lg bg-primary/10 flex items-center justify-center text-primary shrink-0">
-              <ShieldCheck className="h-5 w-5" />
-            </div>
-            <div>
-              <div className="text-xs font-bold text-foreground">Secure Credential Storage</div>
-              <p className="text-[11px] text-muted-foreground">
-                All OAuth access tokens, refresh tokens, and developer tokens are encrypted at rest with AES-256-GCM.
-              </p>
-            </div>
-          </div>
-          <Badge variant="outline" className="text-[10px] gap-1 shrink-0">
-            <Lock className="h-3 w-3" />
-            <span>Encrypted at Rest</span>
-          </Badge>
-        </CardContent>
-      </Card>
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <h2 className="text-base font-semibold tracking-tight text-foreground">
+            Connected Platforms
+          </h2>
+          <p className="text-xs text-muted-foreground">
+            Manage ad platform connections and lead intake sources for AHS CRM.
+          </p>
+        </div>
+        <Badge variant="outline" className="text-[11px] gap-1.5 self-start sm:self-auto">
+          <Lock className="h-3 w-3 text-muted-foreground" />
+          <span>AES-256-GCM encrypted credentials</span>
+        </Badge>
+      </div>
 
       {/* Integration Providers Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

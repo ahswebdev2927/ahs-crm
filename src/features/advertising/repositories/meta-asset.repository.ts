@@ -61,8 +61,44 @@ export async function findMetaAssetsByConnection(
 
 export interface ConnectedMetaAssetsSummary {
   businesses: Array<{ id: string; name: string }>;
-  pages: Array<{ id: string; externalAccountId: string; name: string }>;
-  adAccounts: Array<{ id: string; externalAccountId: string; name: string; currency: string }>;
+  pages: Array<{
+    id: string;
+    externalAccountId: string;
+    name: string;
+    businessId: string | null;
+    businessName: string | null;
+    webhookSubscriptionStatus: string | null;
+  }>;
+  adAccounts: Array<{
+    id: string;
+    externalAccountId: string;
+    name: string;
+    currency: string;
+    timezone: string;
+    businessId: string | null;
+    businessName: string | null;
+    accountStatusLabel: string | null;
+  }>;
+}
+
+function parseSafeAssetMetaFields(raw: string | null): {
+  webhookSubscriptionStatus: string | null;
+  accountStatusLabel: string | null;
+} {
+  if (!raw) {
+    return { webhookSubscriptionStatus: null, accountStatusLabel: null };
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const webhookSub = parsed?.webhookSubscription as Record<string, unknown> | undefined;
+    const webhookSubscriptionStatus =
+      webhookSub && typeof webhookSub.status === "string" ? webhookSub.status : null;
+    const accountStatusLabel =
+      typeof parsed?.accountStatusLabel === "string" ? parsed.accountStatusLabel : null;
+    return { webhookSubscriptionStatus, accountStatusLabel };
+  } catch {
+    return { webhookSubscriptionStatus: null, accountStatusLabel: null };
+  }
 }
 
 /**
@@ -105,6 +141,8 @@ export async function findConnectedMetaAssetsSummary(
       businessName: adPlatformAccounts.businessName,
       name: adPlatformAccounts.name,
       currency: adPlatformAccounts.currency,
+      timezone: adPlatformAccounts.timezone,
+      metadata: adPlatformAccounts.metadata,
     })
     .from(adPlatformAccounts)
     .where(
@@ -124,11 +162,15 @@ export async function findConnectedMetaAssetsSummary(
     if (row.externalBusinessId && row.businessName) {
       businessMap.set(row.externalBusinessId, row.businessName);
     }
+    const metaFields = parseSafeAssetMetaFields(row.metadata);
     if (row.assetType === "page") {
       pages.push({
         id: row.id,
         externalAccountId: row.externalAccountId,
         name: row.name,
+        businessId: row.externalBusinessId,
+        businessName: row.businessName,
+        webhookSubscriptionStatus: metaFields.webhookSubscriptionStatus,
       });
     } else {
       adAccounts.push({
@@ -136,6 +178,10 @@ export async function findConnectedMetaAssetsSummary(
         externalAccountId: row.externalAccountId,
         name: row.name,
         currency: row.currency,
+        timezone: row.timezone,
+        businessId: row.externalBusinessId,
+        businessName: row.businessName,
+        accountStatusLabel: metaFields.accountStatusLabel,
       });
     }
   }

@@ -5,6 +5,7 @@ import {
   formatTokenCountdown,
   getMetaJobTypeLabel,
   hasActiveMetaJobs,
+  normalizeMetaWorkspaceTab,
   sumMetaJobStatusCounts,
 } from "./meta-ui";
 
@@ -67,5 +68,15 @@ describe("Phase 2.9 — Meta UI Helpers", () => {
     assert.equal(getMetaJobTypeLabel("meta_reconciliation"), "Lead Reconciliation");
     assert.equal(getMetaJobTypeLabel("meta_lead_retrieval"), "Lead Retrieval");
     assert.equal(getMetaJobTypeLabel("unknown_job"), "unknown_job");
+  });
+
+  it("normalizes Meta workspace tab query values safely", () => {
+    assert.equal(normalizeMetaWorkspaceTab(undefined), "overview");
+    assert.equal(normalizeMetaWorkspaceTab(null), "overview");
+    assert.equal(normalizeMetaWorkspaceTab(""), "overview");
+    assert.equal(normalizeMetaWorkspaceTab("invalid"), "overview");
+    assert.equal(normalizeMetaWorkspaceTab("ASSETS"), "assets");
+    assert.equal(normalizeMetaWorkspaceTab(" campaigns "), "campaigns");
+    assert.equal(normalizeMetaWorkspaceTab("activity"), "activity");
   });
 });

@@ -9,6 +9,22 @@ import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from "@/components/ui/table";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -44,6 +60,12 @@ export function MetaAssetsManager({
   const [selectedPageIds, setSelectedPageIds] = React.useState<string[]>([]);
   const [selectedAdAccountIds, setSelectedAdAccountIds] = React.useState<string[]>([]);
   const [searchQuery, setSearchQuery] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState<
+    "all" | "configured" | "selected" | "unselected"
+  >("all");
+  const [assetTab, setAssetTab] = React.useState<"businesses" | "pages" | "adAccounts">(
+    "businesses"
+  );
   const [isLoading, setIsLoading] = React.useState(
     canManage && initialConnectionStatus === "connected"
   );
@@ -361,19 +383,41 @@ export function MetaAssetsManager({
   }
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
+  const matchesStatusFilter = (isSelected: boolean, persistedStatus: string | null) => {
+    const isConfigured = persistedStatus === "connected";
+    switch (statusFilter) {
+      case "configured":
+        return isConfigured;
+      case "selected":
+        return isSelected;
+      case "unselected":
+        return !isSelected;
+      default:
+        return true;
+    }
+  };
+
+  const filteredBusinesses = (discovery?.businesses ?? []).filter(
+    (b) =>
+      !normalizedQuery ||
+      b.name.toLowerCase().includes(normalizedQuery) ||
+      b.id.toLowerCase().includes(normalizedQuery)
+  );
   const filteredPages = (discovery?.pages ?? []).filter(
     (p) =>
-      !normalizedQuery ||
-      p.name.toLowerCase().includes(normalizedQuery) ||
-      p.externalId.toLowerCase().includes(normalizedQuery) ||
-      (p.businessName?.toLowerCase().includes(normalizedQuery) ?? false)
+      matchesStatusFilter(selectedPageIds.includes(p.externalId), p.persistedStatus) &&
+      (!normalizedQuery ||
+        p.name.toLowerCase().includes(normalizedQuery) ||
+        p.externalId.toLowerCase().includes(normalizedQuery) ||
+        (p.businessName?.toLowerCase().includes(normalizedQuery) ?? false))
   );
   const filteredAdAccounts = (discovery?.adAccounts ?? []).filter(
     (a) =>
-      !normalizedQuery ||
-      a.name.toLowerCase().includes(normalizedQuery) ||
-      a.externalId.toLowerCase().includes(normalizedQuery) ||
-      (a.businessName?.toLowerCase().includes(normalizedQuery) ?? false)
+      matchesStatusFilter(selectedAdAccountIds.includes(a.externalId), a.persistedStatus) &&
+      (!normalizedQuery ||
+        a.name.toLowerCase().includes(normalizedQuery) ||
+        a.externalId.toLowerCase().includes(normalizedQuery) ||
+        (a.businessName?.toLowerCase().includes(normalizedQuery) ?? false))
   );
 
   const hasIncompleteDiscovery = Boolean(discovery && !discovery.discoveryComplete);
@@ -513,395 +557,528 @@ export function MetaAssetsManager({
 
       {discovery && (
         <>
-          {/* Search Filter */}
-          <div className="relative max-w-sm">
-            <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
-            <Input
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter pages or ad accounts by name or ID..."
-              className="pl-8 h-8 text-xs"
-              aria-label="Filter Meta assets"
-            />
+          {/* Search & Status Filter */}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+            <div className="relative flex-1 max-w-sm">
+              <Search className="h-3.5 w-3.5 text-muted-foreground absolute left-3 top-1/2 -translate-y-1/2" />
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search businesses, pages, or ad accounts..."
+                className="pl-8 h-8 text-xs"
+                aria-label="Filter Meta assets"
+              />
+            </div>
+
+            {assetTab !== "businesses" && (
+              <Select
+                value={statusFilter}
+                onValueChange={(val) => {
+                  if (
+                    val === "all" ||
+                    val === "configured" ||
+                    val === "selected" ||
+                    val === "unselected"
+                  ) {
+                    setStatusFilter(val);
+                  }
+                }}
+              >
+                <SelectTrigger className="h-8 w-[160px] text-xs" aria-label="Filter by selection status">
+                  <SelectValue placeholder="Filter status" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">All Discovered</SelectItem>
+                  <SelectItem value="configured">Configured</SelectItem>
+                  <SelectItem value="selected">Selected</SelectItem>
+                  <SelectItem value="unselected">Unselected</SelectItem>
+                </SelectContent>
+              </Select>
+            )}
           </div>
 
-          {/* Meta Businesses Overview */}
-          <Card className="border-border/80 shadow-2xs">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Building2 className="h-4 w-4 text-primary" />
-                  <CardTitle className="text-sm font-semibold">Meta Businesses</CardTitle>
-                </div>
-                <Badge variant="outline" className="text-[10px]">
-                  {discovery.businessDiscoveryMode === "full"
-                    ? "Business Portfolio Scope"
-                    : "Derived from Assets"}
-                </Badge>
-              </div>
-              <CardDescription className="text-xs">
-                {discovery.businessDiscoveryMode === "full"
-                  ? "Business Portfolios accessible to your Meta user."
-                  : "Business context derived from accessible Pages and Ad Accounts (business_management scope is optional)."}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="pt-0">
-              {discovery.businesses.length === 0 ? (
-                <p className="text-xs text-muted-foreground">
-                  No Business Portfolio metadata returned — assets below are grouped as Direct / Personal Assets.
-                </p>
-              ) : (
-                <div className="flex flex-wrap gap-2">
-                  {discovery.businesses.map((biz) => (
-                    <Badge key={biz.id} variant="secondary" className="text-xs font-normal py-1 px-2.5">
-                      {biz.name} <span className="text-muted-foreground ml-1.5 font-mono text-[10px]">({biz.id})</span>
+          <Tabs
+            value={assetTab}
+            onValueChange={(val) => {
+              if (val === "businesses" || val === "pages" || val === "adAccounts") {
+                setAssetTab(val);
+              }
+            }}
+            className="space-y-4"
+          >
+            <TabsList className="w-full sm:w-fit">
+              <TabsTrigger value="businesses" className="text-xs gap-1.5">
+                <Building2 className="h-3.5 w-3.5" />
+                <span>Businesses ({discovery.businesses.length})</span>
+              </TabsTrigger>
+              <TabsTrigger value="pages" className="text-xs gap-1.5">
+                <span>Facebook Pages ({selectedPageIds.length}/{discovery.pages.length})</span>
+              </TabsTrigger>
+              <TabsTrigger value="adAccounts" className="text-xs gap-1.5">
+                <Megaphone className="h-3.5 w-3.5" />
+                <span>Ad Accounts ({selectedAdAccountIds.length}/{discovery.adAccounts.length})</span>
+              </TabsTrigger>
+            </TabsList>
+
+            {/* Sub-Tab 1: Businesses */}
+            <TabsContent value="businesses" className="mt-0">
+              <Card className="border-border/80 shadow-2xs">
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <CardTitle className="text-sm font-semibold">Meta Businesses</CardTitle>
+                    <Badge variant="outline" className="text-[10px]">
+                      {discovery.businessDiscoveryMode === "full"
+                        ? "Business Portfolio Scope"
+                        : "Derived from Assets"}
                     </Badge>
-                  ))}
-                </div>
-              )}
-            </CardContent>
-          </Card>
-
-          {/* Facebook Pages */}
-          <Card className="border-border/80 shadow-2xs">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between gap-2">
-                <div>
-                  <CardTitle className="text-sm font-semibold">Facebook Pages</CardTitle>
+                  </div>
                   <CardDescription className="text-xs">
-                    Pages require a Page Access Token plus both MANAGE and ADVERTISE tasks for Lead Ads eligibility.
+                    {discovery.businessDiscoveryMode === "full"
+                      ? "Business Portfolios accessible to your Meta user and their associated assets."
+                      : "Business context derived from accessible Pages and Ad Accounts."}
                   </CardDescription>
-                </div>
-                <Badge variant="outline" className="text-[10px] shrink-0">
-                  {selectedPageIds.length} selected
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="pt-0 space-y-2">
-              {!discovery.sources.pages.ok ? (
-                <p className="text-xs text-destructive">
-                  Unable to load Facebook Pages: {discovery.sources.pages.error}
-                </p>
-              ) : filteredPages.length === 0 ? (
-                <p className="text-xs text-muted-foreground py-4 text-center">
-                  {normalizedQuery
-                    ? "No Facebook Pages matched your filter."
-                    : "No Facebook Pages were returned for this Meta account. Ensure your Meta user has a Page assigned and granted during login."}
-                </p>
-              ) : (
-                <div className="divide-y divide-border/60 rounded-lg border border-border/60">
-                  {filteredPages.map((page) => {
-                    const checked = selectedPageIds.includes(page.externalId);
-                    const selectable = page.leadAdsEligible;
-                    const checkboxId = `meta-page-${page.externalId}`;
-                    const isPersistedConnected =
-                      page.persistedStatus === "connected" && page.leadAdsEligible;
-                    const subStatus = page.webhookSubscription?.status ?? "not_subscribed";
-                    const activeAction = pageSubLoading[page.externalId];
-                    const feedback = pageSubFeedback[page.externalId];
-                    const persistedSubError =
-                      !feedback &&
-                      (subStatus === "error" || subStatus === "verification_failed")
-                        ? page.webhookSubscription?.errorMessage
-                        : null;
+                </CardHeader>
+                <CardContent className="pt-0">
+                  {filteredBusinesses.length === 0 ? (
+                    <p className="text-xs text-muted-foreground py-4 text-center">
+                      {normalizedQuery
+                        ? "No Meta Businesses matched your search."
+                        : "No Business Portfolio metadata returned — assets are grouped under Direct / Personal Assets."}
+                    </p>
+                  ) : (
+                    <div className="rounded-md border border-border/80 overflow-x-auto">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead className="text-xs">Business Name</TableHead>
+                            <TableHead className="text-xs">Business ID</TableHead>
+                            <TableHead className="text-xs">Ownership</TableHead>
+                            <TableHead className="text-xs">Associated Pages</TableHead>
+                            <TableHead className="text-xs">Associated Ad Accounts</TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {filteredBusinesses.map((biz) => {
+                            const bizPages = discovery.pages.filter((p) => p.businessId === biz.id);
+                            const bizAccounts = discovery.adAccounts.filter(
+                              (a) => a.businessId === biz.id
+                            );
+                            return (
+                              <TableRow key={biz.id}>
+                                <TableCell className="text-xs font-medium">{biz.name}</TableCell>
+                                <TableCell className="text-[11px] font-mono text-muted-foreground">
+                                  {biz.id}
+                                </TableCell>
+                                <TableCell className="text-xs text-muted-foreground">
+                                  {discovery.businessDiscoveryMode === "full"
+                                    ? "Business Portfolio"
+                                    : "Asset-Derived"}
+                                </TableCell>
+                                <TableCell className="text-xs tabular-nums">
+                                  {bizPages.length} ({bizPages.filter((p) => p.isSelected).length} selected)
+                                </TableCell>
+                                <TableCell className="text-xs tabular-nums">
+                                  {bizAccounts.length} ({bizAccounts.filter((a) => a.isSelected).length} selected)
+                                </TableCell>
+                              </TableRow>
+                            );
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
 
-                    const webhookBadge =
-                      subStatus === "subscribed"
-                        ? {
-                            label: "Webhook: Subscribed",
-                            className:
-                              "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30",
-                          }
-                        : subStatus === "verification_failed"
-                          ? {
-                              label: "Webhook: Verification Failed",
-                              className:
-                                "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30",
-                            }
-                          : subStatus === "error"
+            {/* Sub-Tab 2: Facebook Pages */}
+            <TabsContent value="pages" className="mt-0">
+              <Card className="border-border/80 shadow-2xs">
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-sm font-semibold">Facebook Pages</CardTitle>
+                      <CardDescription className="text-xs">
+                        Pages require a Page Access Token plus MANAGE and ADVERTISE tasks for Lead Ads.
+                      </CardDescription>
+                    </div>
+                    <Badge variant="outline" className="text-[10px] shrink-0">
+                      {selectedPageIds.length} selected
+                    </Badge>
+                  </div>
+                </CardHeader>
+                <CardContent className="pt-0 space-y-2">
+                  {!discovery.sources.pages.ok ? (
+                    <p className="text-xs text-destructive">
+                      Unable to load Facebook Pages: {discovery.sources.pages.error}
+                    </p>
+                  ) : filteredPages.length === 0 ? (
+                    <p className="text-xs text-muted-foreground py-4 text-center">
+                      {normalizedQuery || statusFilter !== "all"
+                        ? "No Facebook Pages matched your current filter."
+                        : "No Facebook Pages were returned for this Meta account."}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/60 rounded-lg border border-border/60">
+                      {filteredPages.map((page) => {
+                        const checked = selectedPageIds.includes(page.externalId);
+                        const selectable = page.leadAdsEligible;
+                        const checkboxId = `meta-page-${page.externalId}`;
+                        const isPersistedConnected =
+                          page.persistedStatus === "connected" && page.leadAdsEligible;
+                        const selectionStateBadge =
+                          page.persistedStatus === "connected" && checked
                             ? {
-                                label: "Webhook: Subscription Error",
+                                label: "Configured",
                                 className:
-                                  "bg-destructive/15 text-destructive border-destructive/30",
+                                  "bg-emerald-500/15 text-emerald-700 border-emerald-500/30",
                               }
-                            : {
-                                label: "Webhook: Not Subscribed",
-                                className: "bg-muted text-muted-foreground border-border/70",
-                              };
+                            : page.persistedStatus === "connected" && !checked
+                              ? {
+                                  label: "Pending Removal",
+                                  className:
+                                    "bg-amber-500/15 text-amber-700 border-amber-500/30",
+                                }
+                              : checked
+                                ? {
+                                    label: "Selected (Unsaved)",
+                                    className:
+                                      "bg-blue-500/15 text-blue-700 border-blue-500/30",
+                                  }
+                                : {
+                                    label: "Discovered",
+                                    className: "bg-muted text-muted-foreground border-border/70",
+                                  };
+                        const subStatus = page.webhookSubscription?.status ?? "not_subscribed";
+                        const activeAction = pageSubLoading[page.externalId];
+                        const feedback = pageSubFeedback[page.externalId];
+                        const persistedSubError =
+                          !feedback &&
+                          (subStatus === "error" || subStatus === "verification_failed")
+                            ? page.webhookSubscription?.errorMessage
+                            : null;
 
-                    return (
-                      <div
-                        key={page.externalId}
-                        className={`flex flex-col gap-3 p-3 text-xs ${
-                          selectable ? "hover:bg-muted/30" : "opacity-75 bg-muted/10"
-                        }`}
-                      >
-                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                          <label
-                            htmlFor={checkboxId}
-                            className={`flex items-start gap-3 flex-1 ${
-                              selectable ? "cursor-pointer" : "cursor-not-allowed"
+                        const webhookBadge =
+                          subStatus === "subscribed"
+                            ? {
+                                label: "Webhook: Subscribed",
+                                className:
+                                  "bg-emerald-500/15 text-emerald-700 border-emerald-500/30",
+                              }
+                            : subStatus === "verification_failed"
+                              ? {
+                                  label: "Webhook: Verification Failed",
+                                  className:
+                                    "bg-amber-500/15 text-amber-700 border-amber-500/30",
+                                }
+                              : subStatus === "error"
+                                ? {
+                                    label: "Webhook: Subscription Error",
+                                    className:
+                                      "bg-destructive/15 text-destructive border-destructive/30",
+                                  }
+                                : {
+                                    label: "Webhook: Not Subscribed",
+                                    className: "bg-muted text-muted-foreground border-border/70",
+                                  };
+
+                        return (
+                          <div
+                            key={page.externalId}
+                            className={`flex flex-col gap-3 p-3 text-xs ${
+                              selectable ? "hover:bg-muted/30" : "opacity-75 bg-muted/10"
                             }`}
                           >
-                            <Checkbox
-                              id={checkboxId}
-                              checked={checked}
-                              disabled={!selectable || isSaving || !discovery.canSaveSelection}
-                              onCheckedChange={() => {
-                                if (selectable) togglePage(page.externalId);
-                              }}
-                              aria-label={`Select Facebook Page ${page.name}`}
-                            />
-                            <div className="space-y-1">
-                              <div className="font-medium text-foreground flex flex-wrap items-center gap-2">
-                                <span>{page.name}</span>
-                                <span className="text-[10px] font-mono text-muted-foreground">
-                                  {page.externalId}
-                                </span>
-                              </div>
-                              <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5">
-                                {page.category && <span>Category: {page.category}</span>}
-                                <span>Business: {page.businessName ?? "Direct / Personal"}</span>
-                                <span>
-                                  Tasks: {page.tasks.length > 0 ? page.tasks.join(", ") : "None"}
-                                </span>
-                              </div>
-                              {(!page.generalReady || !page.leadAdsEligible) && (
-                                <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                                  {page.leadAdsEligibilityReason ?? page.generalReadinessReason}
-                                </p>
-                              )}
-                            </div>
-                          </label>
-
-                          <div className="flex flex-wrap items-center gap-1.5 sm:justify-end shrink-0">
-                            <Badge
-                              variant={page.generalReady ? "secondary" : "destructive"}
-                              className="text-[10px]"
-                            >
-                              {page.generalReady ? "General: Ready" : "General: Not Ready"}
-                            </Badge>
-                            <Badge
-                              className={`text-[10px] ${
-                                page.leadAdsEligible
-                                  ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
-                                  : "bg-amber-500/15 text-amber-700 dark:text-amber-400 border-amber-500/30"
-                              }`}
-                            >
-                              {page.leadAdsEligible
-                                ? "Lead Ads: Eligible"
-                                : "Lead Ads: Ineligible"}
-                            </Badge>
-                            {isPersistedConnected && (
-                              <Badge className={`text-[10px] ${webhookBadge.className}`}>
-                                {webhookBadge.label}
-                              </Badge>
-                            )}
-                          </div>
-                        </div>
-
-                        {isPersistedConnected ? (
-                          <div className="pl-7 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-border/40 pt-2">
-                            <div className="text-[11px] text-muted-foreground space-y-1">
-                              <div>
-                                Leadgen subscription{" "}
-                                {page.webhookSubscription?.checkedAt
-                                  ? `last checked ${new Date(
-                                      page.webhookSubscription.checkedAt
-                                    ).toLocaleString("en-IN", {
-                                      day: "2-digit",
-                                      month: "short",
-                                      hour: "2-digit",
-                                      minute: "2-digit",
-                                    })}`
-                                  : "not yet verified"}
-                                .
-                              </div>
-                              {feedback && (
-                                <div
-                                  className={`flex flex-wrap items-center gap-2 ${
-                                    feedback.type === "error"
-                                      ? "text-destructive"
-                                      : "text-emerald-700 dark:text-emerald-400"
-                                  }`}
-                                >
-                                  <span>{feedback.message}</span>
-                                  {feedback.errorCode === "META_TOKEN_EXPIRED" && (
-                                    <a
-                                      href="/api/integrations/meta/connect"
-                                      className="underline font-medium"
-                                    >
-                                      Reconnect Meta
-                                    </a>
+                            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                              <label
+                                htmlFor={checkboxId}
+                                className={`flex items-start gap-3 flex-1 ${
+                                  selectable ? "cursor-pointer" : "cursor-not-allowed"
+                                }`}
+                              >
+                                <Checkbox
+                                  id={checkboxId}
+                                  checked={checked}
+                                  disabled={!selectable || isSaving || !discovery.canSaveSelection}
+                                  onCheckedChange={() => {
+                                    if (selectable) togglePage(page.externalId);
+                                  }}
+                                  aria-label={`Select Facebook Page ${page.name}`}
+                                />
+                                <div className="space-y-1">
+                                  <div className="font-medium text-foreground flex flex-wrap items-center gap-2">
+                                    <span>{page.name}</span>
+                                    <span className="text-[10px] font-mono text-muted-foreground">
+                                      {page.externalId}
+                                    </span>
+                                  </div>
+                                  <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5">
+                                    {page.category && <span>Category: {page.category}</span>}
+                                    <span>Business: {page.businessName ?? "Direct / Personal"}</span>
+                                    <span>
+                                      Tasks: {page.tasks.length > 0 ? page.tasks.join(", ") : "None"}
+                                    </span>
+                                  </div>
+                                  {(!page.generalReady || !page.leadAdsEligible) && (
+                                    <p className="text-[11px] text-amber-700">
+                                      {page.leadAdsEligibilityReason ?? page.generalReadinessReason}
+                                    </p>
                                   )}
                                 </div>
-                              )}
-                              {persistedSubError && (
-                                <div className="text-destructive">{persistedSubError}</div>
-                              )}
-                            </div>
+                              </label>
 
-                            <div className="flex items-center gap-2 shrink-0">
-                              {subStatus === "subscribed" ? (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-7 text-[11px] gap-1 text-destructive hover:text-destructive"
-                                  disabled={Boolean(activeAction) || isSaving}
-                                  onClick={() =>
-                                    void handlePageWebhookAction(page.externalId, "unsubscribe")
-                                  }
-                                >
-                                  <BellOff className="h-3 w-3" />
-                                  <span>
-                                    {activeAction === "unsubscribe"
-                                      ? "Unsubscribing..."
-                                      : "Unsubscribe"}
-                                  </span>
-                                </Button>
-                              ) : (
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  className="h-7 text-[11px] gap-1"
-                                  disabled={Boolean(activeAction) || isSaving}
-                                  onClick={() =>
-                                    void handlePageWebhookAction(page.externalId, "subscribe")
-                                  }
-                                >
-                                  <Bell className="h-3 w-3" />
-                                  <span>
-                                    {activeAction === "subscribe"
-                                      ? "Subscribing..."
-                                      : "Subscribe"}
-                                  </span>
-                                </Button>
-                              )}
-
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 text-[11px] gap-1"
-                                disabled={Boolean(activeAction) || isSaving}
-                                onClick={() =>
-                                  void handlePageWebhookAction(page.externalId, "verify")
-                                }
-                              >
-                                <ShieldCheck
-                                  className={`h-3 w-3 ${
-                                    activeAction === "verify" ? "animate-pulse" : ""
+                              <div className="flex flex-wrap items-center gap-1.5 sm:justify-end shrink-0">
+                                <Badge className={`text-[10px] ${selectionStateBadge.className}`}>
+                                  {selectionStateBadge.label}
+                                </Badge>
+                                <Badge
+                                  className={`text-[10px] ${
+                                    page.leadAdsEligible
+                                      ? "bg-emerald-500/15 text-emerald-700 border-emerald-500/30"
+                                      : "bg-amber-500/15 text-amber-700 border-amber-500/30"
                                   }`}
-                                />
-                                <span>
-                                  {activeAction === "verify" ? "Verifying..." : "Verify"}
-                                </span>
-                              </Button>
+                                >
+                                  {page.leadAdsEligible ? "Lead Ads Ready" : "Ineligible"}
+                                </Badge>
+                                {isPersistedConnected && (
+                                  <Badge className={`text-[10px] ${webhookBadge.className}`}>
+                                    {webhookBadge.label}
+                                  </Badge>
+                                )}
+                              </div>
                             </div>
-                          </div>
-                        ) : checked && selectable ? (
-                          <div className="pl-7 text-[11px] text-muted-foreground">
-                            Save connected assets to manage webhook subscription for this Page.
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </CardContent>
-          </Card>
 
-          {/* Meta Ad Accounts */}
-          <Card className="border-border/80 shadow-2xs">
-            <CardHeader className="pb-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Megaphone className="h-4 w-4 text-primary" />
-                  <div>
-                    <CardTitle className="text-sm font-semibold">Meta Ad Accounts</CardTitle>
-                    <CardDescription className="text-xs">
-                      Only Active Ad Accounts (status 1) can be connected for campaign synchronization.
-                    </CardDescription>
+                            {isPersistedConnected ? (
+                              <div className="pl-7 flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-t border-border/40 pt-2">
+                                <div className="text-[11px] text-muted-foreground space-y-1">
+                                  <div>
+                                    Leadgen subscription{" "}
+                                    {page.webhookSubscription?.checkedAt
+                                      ? `last checked ${new Date(
+                                          page.webhookSubscription.checkedAt
+                                        ).toLocaleString("en-IN", {
+                                          day: "2-digit",
+                                          month: "short",
+                                          hour: "2-digit",
+                                          minute: "2-digit",
+                                        })}`
+                                      : "not yet verified"}
+                                    .
+                                  </div>
+                                  {feedback && (
+                                    <div
+                                      className={`flex flex-wrap items-center gap-2 ${
+                                        feedback.type === "error"
+                                          ? "text-destructive"
+                                          : "text-emerald-700"
+                                      }`}
+                                    >
+                                      <span>{feedback.message}</span>
+                                      {feedback.errorCode === "META_TOKEN_EXPIRED" && (
+                                        <a
+                                          href="/api/integrations/meta/connect"
+                                          className="underline font-medium"
+                                        >
+                                          Reconnect Meta
+                                        </a>
+                                      )}
+                                    </div>
+                                  )}
+                                  {persistedSubError && (
+                                    <div className="text-destructive">{persistedSubError}</div>
+                                  )}
+                                </div>
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  {subStatus === "subscribed" ? (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 text-[11px] gap-1 text-destructive hover:text-destructive"
+                                      disabled={Boolean(activeAction) || isSaving}
+                                      onClick={() =>
+                                        void handlePageWebhookAction(page.externalId, "unsubscribe")
+                                      }
+                                    >
+                                      <BellOff className="h-3 w-3" />
+                                      <span>
+                                        {activeAction === "unsubscribe"
+                                          ? "Unsubscribing..."
+                                          : "Unsubscribe"}
+                                      </span>
+                                    </Button>
+                                  ) : (
+                                    <Button
+                                      type="button"
+                                      variant="outline"
+                                      size="sm"
+                                      className="h-7 text-[11px] gap-1"
+                                      disabled={Boolean(activeAction) || isSaving}
+                                      onClick={() =>
+                                        void handlePageWebhookAction(page.externalId, "subscribe")
+                                      }
+                                    >
+                                      <Bell className="h-3 w-3" />
+                                      <span>
+                                        {activeAction === "subscribe"
+                                          ? "Subscribing..."
+                                          : "Subscribe"}
+                                      </span>
+                                    </Button>
+                                  )}
+
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="sm"
+                                    className="h-7 text-[11px] gap-1"
+                                    disabled={Boolean(activeAction) || isSaving}
+                                    onClick={() =>
+                                      void handlePageWebhookAction(page.externalId, "verify")
+                                    }
+                                  >
+                                    <ShieldCheck
+                                      className={`h-3 w-3 ${
+                                        activeAction === "verify" ? "animate-pulse" : ""
+                                      }`}
+                                    />
+                                    <span>
+                                      {activeAction === "verify" ? "Verifying..." : "Verify"}
+                                    </span>
+                                  </Button>
+                                </div>
+                              </div>
+                            ) : checked && selectable ? (
+                              <div className="pl-7 text-[11px] text-muted-foreground">
+                                Save connected assets to manage webhook subscription for this Page.
+                              </div>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+
+            {/* Sub-Tab 3: Ad Accounts */}
+            <TabsContent value="adAccounts" className="mt-0">
+              <Card className="border-border/80 shadow-2xs">
+                <CardHeader className="pb-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <CardTitle className="text-sm font-semibold">Meta Ad Accounts</CardTitle>
+                      <CardDescription className="text-xs">
+                        Active Ad Accounts (status 1) can be selected for campaign synchronization.
+                      </CardDescription>
+                    </div>
+                    <Badge variant="outline" className="text-[10px] shrink-0">
+                      {selectedAdAccountIds.length} selected
+                    </Badge>
                   </div>
-                </div>
-                <Badge variant="outline" className="text-[10px] shrink-0">
-                  {selectedAdAccountIds.length} selected
-                </Badge>
-              </div>
-            </CardHeader>
-            <CardContent className="pt-0 space-y-2">
-              {!discovery.sources.adAccounts.ok ? (
-                <p className="text-xs text-destructive">
-                  Unable to load Ad Accounts: {discovery.sources.adAccounts.error}
-                </p>
-              ) : filteredAdAccounts.length === 0 ? (
-                <p className="text-xs text-muted-foreground py-4 text-center">
-                  {normalizedQuery
-                    ? "No Meta Ad Accounts matched your filter."
-                    : "No Meta Ad Accounts were returned for this Meta account. Ensure your Meta user has an Ad Account assigned."}
-                </p>
-              ) : (
-                <div className="divide-y divide-border/60 rounded-lg border border-border/60">
-                  {filteredAdAccounts.map((account) => {
-                    const checked = selectedAdAccountIds.includes(account.externalId);
-                    const selectable = account.generalReady;
-                    return (
-                      <label
-                        key={account.externalId}
-                        className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 text-xs ${
-                          selectable ? "cursor-pointer hover:bg-muted/30" : "opacity-75 cursor-not-allowed bg-muted/10"
-                        }`}
-                      >
-                        <div className="flex items-start gap-3">
-                          <Checkbox
-                            checked={checked}
-                            disabled={!selectable || isSaving || !discovery.canSaveSelection}
-                            onCheckedChange={() => {
-                              if (selectable) toggleAdAccount(account.externalId);
-                            }}
-                            aria-label={`Select Ad Account ${account.name}`}
-                          />
-                          <div className="space-y-1">
-                            <div className="font-medium text-foreground flex flex-wrap items-center gap-2">
-                              <span>{account.name}</span>
-                              <span className="text-[10px] font-mono text-muted-foreground">
-                                {account.externalId}
-                              </span>
-                            </div>
-                            <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5">
-                              <span>Currency: {account.currency}</span>
-                              <span>Timezone: {account.timezone}</span>
-                              <span>Business: {account.businessName ?? "Direct / Personal"}</span>
-                            </div>
-                            {account.generalReadinessReason && (
-                              <p className="text-[11px] text-amber-700 dark:text-amber-400">
-                                {account.generalReadinessReason}
-                              </p>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <Badge
-                            className={`text-[10px] ${
-                              account.generalReady
-                                ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 border-emerald-500/30"
-                                : "bg-destructive/15 text-destructive border-destructive/30"
+                </CardHeader>
+                <CardContent className="pt-0 space-y-2">
+                  {!discovery.sources.adAccounts.ok ? (
+                    <p className="text-xs text-destructive">
+                      Unable to load Ad Accounts: {discovery.sources.adAccounts.error}
+                    </p>
+                  ) : filteredAdAccounts.length === 0 ? (
+                    <p className="text-xs text-muted-foreground py-4 text-center">
+                      {normalizedQuery || statusFilter !== "all"
+                        ? "No Meta Ad Accounts matched your current filter."
+                        : "No Meta Ad Accounts were returned for this Meta account."}
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-border/60 rounded-lg border border-border/60">
+                      {filteredAdAccounts.map((account) => {
+                        const checked = selectedAdAccountIds.includes(account.externalId);
+                        const selectable = account.generalReady;
+                        const selectionStateBadge =
+                          account.persistedStatus === "connected" && checked
+                            ? {
+                                label: "Configured",
+                                className:
+                                  "bg-emerald-500/15 text-emerald-700 border-emerald-500/30",
+                              }
+                            : account.persistedStatus === "connected" && !checked
+                              ? {
+                                  label: "Pending Removal",
+                                  className:
+                                    "bg-amber-500/15 text-amber-700 border-amber-500/30",
+                                }
+                              : checked
+                                ? {
+                                    label: "Selected (Unsaved)",
+                                    className:
+                                      "bg-blue-500/15 text-blue-700 border-blue-500/30",
+                                  }
+                                : {
+                                    label: "Discovered",
+                                    className: "bg-muted text-muted-foreground border-border/70",
+                                  };
+                        return (
+                          <label
+                            key={account.externalId}
+                            className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-3 text-xs ${
+                              selectable
+                                ? "cursor-pointer hover:bg-muted/30"
+                                : "opacity-75 cursor-not-allowed bg-muted/10"
                             }`}
                           >
-                            {account.accountStatusLabel}
-                          </Badge>
-                        </div>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
-            </CardContent>
-          </Card>
+                            <div className="flex items-start gap-3">
+                              <Checkbox
+                                checked={checked}
+                                disabled={!selectable || isSaving || !discovery.canSaveSelection}
+                                onCheckedChange={() => {
+                                  if (selectable) toggleAdAccount(account.externalId);
+                                }}
+                                aria-label={`Select Ad Account ${account.name}`}
+                              />
+                              <div className="space-y-1">
+                                <div className="font-medium text-foreground flex flex-wrap items-center gap-2">
+                                  <span>{account.name}</span>
+                                  <span className="text-[10px] font-mono text-muted-foreground">
+                                    {account.externalId}
+                                  </span>
+                                </div>
+                                <div className="text-[11px] text-muted-foreground flex flex-wrap gap-x-3 gap-y-0.5">
+                                  <span>Currency: {account.currency}</span>
+                                  <span>Timezone: {account.timezone}</span>
+                                  <span>Business: {account.businessName ?? "Direct / Personal"}</span>
+                                </div>
+                                {account.generalReadinessReason && (
+                                  <p className="text-[11px] text-amber-700">
+                                    {account.generalReadinessReason}
+                                  </p>
+                                )}
+                              </div>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                              <Badge className={`text-[10px] ${selectionStateBadge.className}`}>
+                                {selectionStateBadge.label}
+                              </Badge>
+                              <Badge
+                                className={`text-[10px] ${
+                                  account.generalReady
+                                    ? "bg-emerald-500/15 text-emerald-700 border-emerald-500/30"
+                                    : "bg-destructive/15 text-destructive border-destructive/30"
+                                }`}
+                              >
+                                {account.accountStatusLabel}
+                              </Badge>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            </TabsContent>
+          </Tabs>
 
           {/* Save Footer */}
           <Card className="border-border/80 bg-muted/20 shadow-2xs">

@@ -2,19 +2,39 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { ArrowLeft, ExternalLink, Info, RefreshCw, AlertTriangle } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  ExternalLink,
+  FolderKanban,
+  Info,
+  Layers,
+  LayoutGrid,
+  RefreshCw,
+} from "lucide-react";
 import type { MetaIntegrationHealthSnapshot } from "../repositories/meta-recovery.repository";
 import type { ConnectedMetaAssetsSummary } from "../repositories/meta-asset.repository";
+import type { MetaAdvertisingHierarchyDto } from "../repositories/meta-sync.repository";
+import type { MetaSyncStatusDto } from "../services/meta-sync.service";
 import type { MetaWebhookSummaryData } from "./meta-connection-card";
-import { hasActiveMetaJobs } from "../utils/meta-ui";
+import type { EligibleRepItem } from "./contextual-assignment-panel";
+import {
+  hasActiveMetaJobs,
+  normalizeMetaWorkspaceTab,
+  type MetaWorkspaceTab,
+} from "../utils/meta-ui";
 import { MetaHealthOverviewPanel } from "./meta-health-overview-panel";
 import { MetaSyncReconcilePanel } from "./meta-sync-reconcile-panel";
-import { MetaFailedJobsPanel } from "./meta-failed-jobs-panel";
 import { MetaAssetsManager } from "./meta-assets-manager";
 import { MetaAssetsReadOnlySummary } from "./meta-assets-readonly-summary";
+import { MetaCampaignsTab } from "./meta-campaigns-tab";
+import { MetaActivityTab } from "./meta-activity-tab";
 
 const POLL_INTERVAL_MS = 4_000;
 const MAX_CONSECUTIVE_POLL_ERRORS = 3;
@@ -24,6 +44,9 @@ interface MetaIntegrationWorkspaceProps {
   initialConnectionStatus: "connected" | "disconnected" | "expired" | "error" | "missing";
   initialConnectedAssets: ConnectedMetaAssetsSummary;
   initialWebhookSummary: MetaWebhookSummaryData | null;
+  initialHierarchy: MetaAdvertisingHierarchyDto;
+  initialSyncStatus: MetaSyncStatusDto;
+  reps: EligibleRepItem[];
   metaUserName: string | null;
   canManage: boolean;
 }
@@ -33,9 +56,29 @@ export function MetaIntegrationWorkspace({
   initialConnectionStatus,
   initialConnectedAssets,
   initialWebhookSummary,
+  initialHierarchy,
+  initialSyncStatus,
+  reps,
   metaUserName,
   canManage,
 }: MetaIntegrationWorkspaceProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const activeTab = normalizeMetaWorkspaceTab(searchParams.get("tab"));
+
+  const handleTabChange = React.useCallback(
+    (nextTabValue: string) => {
+      const nextTab = normalizeMetaWorkspaceTab(nextTabValue);
+      if (nextTab === activeTab) return;
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("tab", nextTab);
+      const query = params.toString();
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    },
+    [activeTab, pathname, router, searchParams]
+  );
+
   const [health, setHealth] = React.useState<MetaIntegrationHealthSnapshot>(initialHealth);
   const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [pollError, setPollError] = React.useState<string | null>(null);
@@ -233,37 +276,88 @@ export function MetaIntegrationWorkspace({
         </Alert>
       )}
 
-      {/* 1. Connection Health Overview */}
-      <MetaHealthOverviewPanel health={health} canManage={canManage} />
+      {/* 4-Tab Workspace */}
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => handleTabChange(String(value))}
+        className="space-y-4"
+      >
+        <div className="border-b border-border/80 overflow-x-auto no-scrollbar">
+          <TabsList variant="line" className="h-10 gap-2 sm:gap-4 px-0">
+            <TabsTrigger value="overview" className="text-xs sm:text-sm gap-1.5 px-2.5 py-2">
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>Overview</span>
+            </TabsTrigger>
+            <TabsTrigger value="assets" className="text-xs sm:text-sm gap-1.5 px-2.5 py-2">
+              <Layers className="h-3.5 w-3.5" />
+              <span>Assets</span>
+            </TabsTrigger>
+            <TabsTrigger value="campaigns" className="text-xs sm:text-sm gap-1.5 px-2.5 py-2">
+              <FolderKanban className="h-3.5 w-3.5" />
+              <span>Campaigns</span>
+            </TabsTrigger>
+            <TabsTrigger value="activity" className="text-xs sm:text-sm gap-1.5 px-2.5 py-2">
+              <Activity className="h-3.5 w-3.5" />
+              <span>Activity</span>
+              {health.jobs.recentFailedJobs.length > 0 && (
+                <Badge variant="destructive" className="h-4 px-1.5 text-[10px] leading-none">
+                  {health.jobs.recentFailedJobs.length}
+                </Badge>
+              )}
+            </TabsTrigger>
+          </TabsList>
+        </div>
 
-      {/* 2. Sync & Lead Reconciliation Controls */}
-      <MetaSyncReconcilePanel
-        health={health}
-        canManage={canManage}
-        onActionTriggered={handleActionTriggered}
-      />
+        <TabsContent value="overview" className="space-y-4 mt-0">
+          <MetaHealthOverviewPanel
+            health={health}
+            canManage={canManage}
+            metaUserName={metaUserName}
+            businesses={initialConnectedAssets.businesses}
+            webhookSummary={initialWebhookSummary}
+            onSelectTab={(tab: MetaWorkspaceTab) => handleTabChange(tab)}
+          />
+          <MetaSyncReconcilePanel
+            health={health}
+            canManage={canManage}
+            onActionTriggered={handleActionTriggered}
+          />
+        </TabsContent>
 
-      {/* 3. Background Jobs & Failed Job Recovery */}
-      <MetaFailedJobsPanel
-        health={health}
-        canManage={canManage}
-        onRetryTriggered={handleActionTriggered}
-      />
+        <TabsContent value="assets" className="mt-0">
+          {canManage ? (
+            <MetaAssetsManager
+              initialConnectionStatus={initialConnectionStatus}
+              canManage={canManage}
+              embedded
+            />
+          ) : (
+            <MetaAssetsReadOnlySummary
+              connectedAssets={initialConnectedAssets}
+              webhookSummary={initialWebhookSummary}
+              metaUserName={metaUserName}
+            />
+          )}
+        </TabsContent>
 
-      {/* 4. Assets & Webhooks (Editable for Manage, Read-Only for View) */}
-      {canManage ? (
-        <MetaAssetsManager
-          initialConnectionStatus={initialConnectionStatus}
-          canManage={canManage}
-          embedded
-        />
-      ) : (
-        <MetaAssetsReadOnlySummary
-          connectedAssets={initialConnectedAssets}
-          webhookSummary={initialWebhookSummary}
-          metaUserName={metaUserName}
-        />
-      )}
+        <TabsContent value="campaigns" className="mt-0">
+          <MetaCampaignsTab
+            initialHierarchy={initialHierarchy}
+            initialSyncStatus={initialSyncStatus}
+            reps={reps}
+            canManage={canManage}
+          />
+        </TabsContent>
+
+        <TabsContent value="activity" className="mt-0">
+          <MetaActivityTab
+            health={health}
+            webhookSummary={initialWebhookSummary}
+            canManage={canManage}
+            onRetryTriggered={handleActionTriggered}
+          />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

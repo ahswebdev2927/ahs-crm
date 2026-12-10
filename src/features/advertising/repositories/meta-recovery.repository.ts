@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { and, count, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   adAdGroups,
@@ -787,6 +787,40 @@ export interface MetaIntegrationHealthSnapshot {
       updatedAt: Date;
     }>;
   };
+  activity?: {
+    metadataSyncRuns: Array<{
+      id: string;
+      status: string;
+      startedAt: Date | null;
+      completedAt: Date | null;
+      createdAt: Date;
+      errorMessage: string | null;
+    }>;
+    reconciliationRuns: Array<{
+      id: string;
+      status: string;
+      startedAt: Date | null;
+      completedAt: Date | null;
+      createdAt: Date;
+      errorMessage: string | null;
+    }>;
+    webhookEvents: Array<{
+      id: string;
+      eventId: string | null;
+      externalLeadId: string | null;
+      status: string;
+      errorMessage: string | null;
+      createdAt: Date;
+    }>;
+    recoveryJobs: Array<{
+      id: string;
+      jobType: string;
+      status: string;
+      retryCount: number;
+      updatedAt: Date;
+      errorMessage: string | null;
+    }>;
+  };
 }
 
 export async function getMetaIntegrationHealthSnapshot(
@@ -899,6 +933,12 @@ export async function getMetaIntegrationHealthSnapshot(
       jobs: {
         countsByType: {},
         recentFailedJobs: [],
+      },
+      activity: {
+        metadataSyncRuns: [],
+        reconciliationRuns: [],
+        webhookEvents: [],
+        recoveryJobs: [],
       },
     };
   }
@@ -1057,6 +1097,84 @@ export async function getMetaIntegrationHealthSnapshot(
     };
   });
 
+  const [
+    metadataSyncRunsResult,
+    reconciliationRunsResult,
+    webhookEventsResult,
+    recoveryJobsResult,
+  ] = await Promise.allSettled([
+    db
+      .select({
+        id: adSyncJobs.id,
+        status: adSyncJobs.status,
+        startedAt: adSyncJobs.startedAt,
+        completedAt: adSyncJobs.completedAt,
+        createdAt: adSyncJobs.createdAt,
+        errorMessage: adSyncJobs.errorMessage,
+      })
+      .from(adSyncJobs)
+      .where(
+        and(
+          eq(adSyncJobs.platform, "meta"),
+          eq(adSyncJobs.jobType, META_SYNC_JOB_TYPE),
+          jobConnectionFilter
+        )
+      )
+      .orderBy(desc(adSyncJobs.createdAt))
+      .limit(15),
+    db
+      .select({
+        id: adSyncJobs.id,
+        status: adSyncJobs.status,
+        startedAt: adSyncJobs.startedAt,
+        completedAt: adSyncJobs.completedAt,
+        createdAt: adSyncJobs.createdAt,
+        errorMessage: adSyncJobs.errorMessage,
+      })
+      .from(adSyncJobs)
+      .where(
+        and(
+          eq(adSyncJobs.platform, "meta"),
+          eq(adSyncJobs.jobType, META_RECONCILIATION_JOB_TYPE),
+          or(jobConnectionFilter, sql`json_extract(${adSyncJobs.metadata}, '$.connectionId') IS NULL`)
+        )
+      )
+      .orderBy(desc(adSyncJobs.createdAt))
+      .limit(15),
+    db
+      .select({
+        id: adWebhookEvents.id,
+        eventId: adWebhookEvents.eventId,
+        externalLeadId: adWebhookEvents.externalLeadId,
+        status: adWebhookEvents.status,
+        errorMessage: adWebhookEvents.errorMessage,
+        createdAt: adWebhookEvents.createdAt,
+      })
+      .from(adWebhookEvents)
+      .where(and(eq(adWebhookEvents.platform, "meta"), eq(adWebhookEvents.connectionId, conn.id)))
+      .orderBy(desc(adWebhookEvents.createdAt))
+      .limit(15),
+    db
+      .select({
+        id: adSyncJobs.id,
+        jobType: adSyncJobs.jobType,
+        status: adSyncJobs.status,
+        retryCount: adSyncJobs.retryCount,
+        updatedAt: adSyncJobs.updatedAt,
+        errorMessage: adSyncJobs.errorMessage,
+      })
+      .from(adSyncJobs)
+      .where(
+        and(
+          eq(adSyncJobs.platform, "meta"),
+          jobConnectionFilter,
+          or(gt(adSyncJobs.retryCount, 0), eq(adSyncJobs.status, "retrying"))
+        )
+      )
+      .orderBy(desc(adSyncJobs.updatedAt))
+      .limit(15),
+  ]);
+
   return {
     connection: conn
       ? {
@@ -1092,6 +1210,14 @@ export async function getMetaIntegrationHealthSnapshot(
     jobs: {
       countsByType,
       recentFailedJobs,
+    },
+    activity: {
+      metadataSyncRuns:
+        metadataSyncRunsResult.status === "fulfilled" ? metadataSyncRunsResult.value : [],
+      reconciliationRuns:
+        reconciliationRunsResult.status === "fulfilled" ? reconciliationRunsResult.value : [],
+      webhookEvents: webhookEventsResult.status === "fulfilled" ? webhookEventsResult.value : [],
+      recoveryJobs: recoveryJobsResult.status === "fulfilled" ? recoveryJobsResult.value : [],
     },
   };
 }
