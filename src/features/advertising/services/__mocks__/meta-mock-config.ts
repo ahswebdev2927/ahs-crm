@@ -31,14 +31,14 @@ const mockRuntimeState: MetaMockRuntimeState = {
 };
 
 /**
- * Returns true ONLY in development/test when META_MOCK_MODE=true.
- * Hard-disabled in production regardless of META_MOCK_MODE.
+ * Returns true ONLY in development/test when ADS_MOCK_MODE=true.
+ * Hard-disabled in production regardless of ADS_MOCK_MODE.
  */
 export function isMetaMockModeEnabled(): boolean {
   if (process.env.NODE_ENV === "production" || process.env.APP_ENV === "production") {
     return false;
   }
-  return process.env.META_MOCK_MODE === "true";
+  return process.env.ADS_MOCK_MODE === "true";
 }
 
 /**

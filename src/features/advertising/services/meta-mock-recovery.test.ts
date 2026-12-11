@@ -50,13 +50,13 @@ async function cleanupRecovery() {
 
 describe("Phase 2.10 — Meta Mock Failure, Recovery & Resilience", { concurrency: 1 }, () => {
   before(async () => {
-    originalMockEnv = process.env.META_MOCK_MODE;
+    originalMockEnv = process.env.ADS_MOCK_MODE;
     originalAppId = process.env.META_APP_ID;
     originalAppSecret = process.env.META_APP_SECRET;
     originalVerifyToken = process.env.META_WEBHOOK_VERIFY_TOKEN;
     originalEncKey = process.env.ENCRYPTION_KEY;
 
-    process.env.META_MOCK_MODE = "true";
+    process.env.ADS_MOCK_MODE = "true";
     const creds = getMetaMockServerCredentials();
     process.env.META_APP_ID = creds.appId;
     process.env.META_APP_SECRET = creds.appSecret;
@@ -88,7 +88,7 @@ describe("Phase 2.10 — Meta Mock Failure, Recovery & Resilience", { concurrenc
   after(async () => {
     await new Promise((r) => setTimeout(r, 1500));
     await cleanupRecovery();
-    process.env.META_MOCK_MODE = originalMockEnv;
+    process.env.ADS_MOCK_MODE = originalMockEnv;
     process.env.META_APP_ID = originalAppId;
     process.env.META_APP_SECRET = originalAppSecret;
     process.env.META_WEBHOOK_VERIFY_TOKEN = originalVerifyToken;
@@ -249,6 +249,7 @@ describe("Phase 2.10 — Meta Mock Failure, Recovery & Resilience", { concurrenc
     const rec1 = await runMetaReconciliation({
       connectionId: seeded.connectionId,
       formId: form3.id,
+      lookbackHours: 72,
       source: "manual",
     });
     assert.ok(rec1.formBackfill.leadsFetched >= 1);
@@ -259,6 +260,7 @@ describe("Phase 2.10 — Meta Mock Failure, Recovery & Resilience", { concurrenc
     const rec2 = await runMetaReconciliation({
       connectionId: seeded.connectionId,
       formId: form3.id,
+      lookbackHours: 72,
       source: "manual",
     });
     assert.equal(rec2.formBackfill.leadsFetched, rec1.formBackfill.leadsFetched);

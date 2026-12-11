@@ -91,13 +91,13 @@ async function cleanupAll() {
 
 describe("Phase 2.10 — Comprehensive Meta Mock E2E Integration", { concurrency: 1 }, () => {
   before(async () => {
-    originalMockEnv = process.env.META_MOCK_MODE;
+    originalMockEnv = process.env.ADS_MOCK_MODE;
     originalAppId = process.env.META_APP_ID;
     originalAppSecret = process.env.META_APP_SECRET;
     originalVerifyToken = process.env.META_WEBHOOK_VERIFY_TOKEN;
     originalEncKey = process.env.ENCRYPTION_KEY;
 
-    process.env.META_MOCK_MODE = "true";
+    process.env.ADS_MOCK_MODE = "true";
     const creds = getMetaMockServerCredentials();
     process.env.META_APP_ID = creds.appId;
     process.env.META_APP_SECRET = creds.appSecret;
@@ -175,7 +175,7 @@ describe("Phase 2.10 — Comprehensive Meta Mock E2E Integration", { concurrency
   after(async () => {
     await new Promise((r) => setTimeout(r, 250));
     await cleanupAll();
-    process.env.META_MOCK_MODE = originalMockEnv;
+    process.env.ADS_MOCK_MODE = originalMockEnv;
     process.env.META_APP_ID = originalAppId;
     process.env.META_APP_SECRET = originalAppSecret;
     process.env.META_WEBHOOK_VERIFY_TOKEN = originalVerifyToken;
@@ -184,15 +184,15 @@ describe("Phase 2.10 — Comprehensive Meta Mock E2E Integration", { concurrency
   });
 
   it("enforces mock mode gating (404 when disabled or in production) and auth on HTTP routes", async () => {
-    const prev = process.env.META_MOCK_MODE;
-    process.env.META_MOCK_MODE = "false";
+    const prev = process.env.ADS_MOCK_MODE;
+    process.env.ADS_MOCK_MODE = "false";
     const resDisabled = await mockGet(
       new NextRequest("http://localhost:3000/api/integrations/meta/mock"),
       { params: Promise.resolve({}) }
     );
     assert.equal(resDisabled.status, 404);
 
-    process.env.META_MOCK_MODE = "true";
+    process.env.ADS_MOCK_MODE = "true";
     const resUnauth = await mockPost(
       new NextRequest("http://localhost:3000/api/integrations/meta/mock", {
         method: "POST",
@@ -202,7 +202,7 @@ describe("Phase 2.10 — Comprehensive Meta Mock E2E Integration", { concurrency
       { params: Promise.resolve({}) }
     );
     assert.equal(resUnauth.status, 401);
-    process.env.META_MOCK_MODE = prev;
+    process.env.ADS_MOCK_MODE = prev;
   });
 
   it("enforces RBAC permissions for SuperAdmin vs Sales Manager vs Salesperson", () => {
