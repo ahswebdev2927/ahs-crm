@@ -13,6 +13,10 @@ import {
   fetchMetaGraphJson,
   mutateMetaGraphJson,
 } from "../providers/meta/meta-graph.client";
+import {
+  getMetaMockServerCredentials,
+  isMetaMockModeEnabled,
+} from "./__mocks__/meta-mock-config";
 import type { MetaPageWebhookSubscription } from "../schemas/meta-discovery.schema";
 import {
   metaOwnershipScopeSchema,
@@ -61,6 +65,9 @@ function timingSafeStringEqual(a: string, b: string): boolean {
  * Checks whether core Meta webhook environment variables are configured.
  */
 export function isMetaWebhookConfigured(): boolean {
+  if (isMetaMockModeEnabled()) {
+    return true;
+  }
   return Boolean(
     process.env.META_APP_SECRET?.trim() &&
       process.env.META_WEBHOOK_VERIFY_TOKEN?.trim()
@@ -74,12 +81,16 @@ export function getMetaWebhookEnvConfig(options?: {
   requireVerifyToken?: boolean;
   requireAppId?: boolean;
 }): MetaWebhookEnvConfig {
+  const mockCreds = isMetaMockModeEnabled() ? getMetaMockServerCredentials() : null;
   const parsed = metaWebhookEnvSchema.safeParse({
-    META_APP_ID: process.env.META_APP_ID,
-    META_APP_SECRET: process.env.META_APP_SECRET,
-    META_WEBHOOK_VERIFY_TOKEN: process.env.META_WEBHOOK_VERIFY_TOKEN,
+    META_APP_ID: process.env.META_APP_ID ?? mockCreds?.appId,
+    META_APP_SECRET: process.env.META_APP_SECRET ?? mockCreds?.appSecret,
+    META_WEBHOOK_VERIFY_TOKEN:
+      process.env.META_WEBHOOK_VERIFY_TOKEN ?? mockCreds?.verifyToken,
     META_GRAPH_API_VERSION:
-      process.env.META_GRAPH_API_VERSION?.trim() || META_DEFAULT_GRAPH_API_VERSION,
+      process.env.META_GRAPH_API_VERSION?.trim() ||
+      mockCreds?.graphApiVersion ||
+      META_DEFAULT_GRAPH_API_VERSION,
   });
 
   if (!parsed.success) {

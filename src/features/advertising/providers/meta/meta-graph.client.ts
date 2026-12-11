@@ -13,6 +13,8 @@ import {
   META_TRANSIENT_GRAPH_ERROR_CODES,
 } from "../../constants/meta.constants";
 import { metaGraphPaginatedResponseSchema } from "../../schemas/meta-discovery.schema";
+import { isMetaMockModeEnabled } from "../../services/__mocks__/meta-mock-config";
+import { handleMockMetaGraphRequest } from "../../services/__mocks__/meta-lead-graph.mock";
 
 /**
  * Computes HMAC-SHA256 appsecret_proof for server-side Graph API requests.
@@ -155,12 +157,16 @@ async function executeMetaGraphRequest<T>(
         headers["Content-Type"] = "application/x-www-form-urlencoded";
       }
 
-      const response = await fetch(url, {
+      const fetchInit: RequestInit = {
         method: options.method,
         signal: AbortSignal.timeout(META_GRAPH_API_TIMEOUT_MS),
         headers,
         body: options.body ? options.body.toString() : undefined,
-      });
+      };
+
+      const response = isMetaMockModeEnabled()
+        ? await handleMockMetaGraphRequest(url, fetchInit)
+        : await fetch(url, fetchInit);
 
       const body = (await response.json().catch(() => null)) as
         | { error?: { message?: string; code?: number; type?: string; error_subcode?: number } }

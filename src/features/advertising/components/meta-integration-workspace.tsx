@@ -35,6 +35,7 @@ import { MetaAssetsManager } from "./meta-assets-manager";
 import { MetaAssetsReadOnlySummary } from "./meta-assets-readonly-summary";
 import { MetaCampaignsTab } from "./meta-campaigns-tab";
 import { MetaActivityTab } from "./meta-activity-tab";
+import { MetaMockControlsPanel } from "./meta-mock-controls-panel";
 
 const POLL_INTERVAL_MS = 4_000;
 const MAX_CONSECUTIVE_POLL_ERRORS = 3;
@@ -49,6 +50,9 @@ interface MetaIntegrationWorkspaceProps {
   reps: EligibleRepItem[];
   metaUserName: string | null;
   canManage: boolean;
+  isMockMode?: boolean;
+  isSuperAdmin?: boolean;
+  isMockConnection?: boolean;
 }
 
 export function MetaIntegrationWorkspace({
@@ -61,6 +65,9 @@ export function MetaIntegrationWorkspace({
   reps,
   metaUserName,
   canManage,
+  isMockMode = false,
+  isSuperAdmin = false,
+  isMockConnection = false,
 }: MetaIntegrationWorkspaceProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -206,6 +213,14 @@ export function MetaIntegrationWorkspace({
               <h1 className="text-lg font-semibold tracking-tight">
                 Meta Integration Management
               </h1>
+              {(isMockMode || isMockConnection) && (
+                <Badge
+                  variant="outline"
+                  className="text-[10px] border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                >
+                  Mock Environment
+                </Badge>
+              )}
               {shouldPoll && (
                 <Badge
                   variant="outline"
@@ -274,6 +289,11 @@ export function MetaIntegrationWorkspace({
             </Button>
           </AlertDescription>
         </Alert>
+      )}
+
+      {/* Dev-Only SuperAdmin Mock Environment Controls */}
+      {isMockMode && isSuperAdmin && (
+        <MetaMockControlsPanel onEnvironmentUpdated={handleActionTriggered} />
       )}
 
       {/* 4-Tab Workspace */}

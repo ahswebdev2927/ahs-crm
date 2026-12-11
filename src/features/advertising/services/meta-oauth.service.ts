@@ -17,6 +17,10 @@ import {
   buildAppSecretProof,
   fetchMetaGraphJson,
 } from "../providers/meta/meta-graph.client";
+import {
+  getMetaMockServerCredentials,
+  isMetaMockModeEnabled,
+} from "./__mocks__/meta-mock-config";
 
 export { buildAppSecretProof };
 import {
@@ -59,14 +63,23 @@ function timingSafeStringEqual(a: string, b: string): boolean {
  * Fails fast if required credentials or ENCRYPTION_KEY are missing or invalid.
  */
 export function getMetaOAuthConfig(): MetaEnvConfig {
+  const mockMode = isMetaMockModeEnabled();
+  const mockCreds = mockMode ? getMetaMockServerCredentials() : null;
+
   const parsed = metaEnvSchema.safeParse({
     APP_ENV: process.env.APP_ENV === "production" ? "production" : "development",
-    META_APP_ID: process.env.META_APP_ID,
-    META_APP_SECRET: process.env.META_APP_SECRET,
-    META_GRAPH_API_VERSION: process.env.META_GRAPH_API_VERSION,
-    META_REDIRECT_URI: process.env.META_REDIRECT_URI,
-    META_LOGIN_FOR_BUSINESS_CONFIG_ID: process.env.META_LOGIN_FOR_BUSINESS_CONFIG_ID,
-    META_WEBHOOK_VERIFY_TOKEN: process.env.META_WEBHOOK_VERIFY_TOKEN,
+    META_APP_ID: process.env.META_APP_ID ?? mockCreds?.appId,
+    META_APP_SECRET: process.env.META_APP_SECRET ?? mockCreds?.appSecret,
+    META_GRAPH_API_VERSION:
+      process.env.META_GRAPH_API_VERSION ?? mockCreds?.graphApiVersion,
+    META_REDIRECT_URI:
+      process.env.META_REDIRECT_URI ??
+      (mockMode ? "http://localhost:3000/api/integrations/meta/callback" : undefined),
+    META_LOGIN_FOR_BUSINESS_CONFIG_ID:
+      process.env.META_LOGIN_FOR_BUSINESS_CONFIG_ID ??
+      (mockMode ? "mock_ahs_login_config_id" : undefined),
+    META_WEBHOOK_VERIFY_TOKEN:
+      process.env.META_WEBHOOK_VERIFY_TOKEN ?? mockCreds?.verifyToken,
     ENCRYPTION_KEY: process.env.ENCRYPTION_KEY,
   });
 
@@ -137,16 +150,24 @@ export async function createMetaAuthSession(
   });
   const encryptedStateCookie = encryptSecret(cookiePayload);
 
-  const authParams = new URLSearchParams({
-    client_id: config.META_APP_ID,
-    redirect_uri: config.META_REDIRECT_URI,
-    state: nonce,
-    response_type: "code",
-    config_id: config.META_LOGIN_FOR_BUSINESS_CONFIG_ID,
-    override_default_response_type: "true",
-  });
+  let authUrl: string;
+  if (isMetaMockModeEnabled()) {
+    const callbackUrl = new URL(config.META_REDIRECT_URI);
+    callbackUrl.searchParams.set("code", "mock_auth_code_ahs");
+    callbackUrl.searchParams.set("state", nonce);
+    authUrl = callbackUrl.toString();
+  } else {
+    const authParams = new URLSearchParams({
+      client_id: config.META_APP_ID,
+      redirect_uri: config.META_REDIRECT_URI,
+      state: nonce,
+      response_type: "code",
+      config_id: config.META_LOGIN_FOR_BUSINESS_CONFIG_ID,
+      override_default_response_type: "true",
+    });
 
-  const authUrl = `${META_OAUTH_DIALOG_BASE_URL}/${config.META_GRAPH_API_VERSION}/dialog/oauth?${authParams.toString()}`;
+    authUrl = `${META_OAUTH_DIALOG_BASE_URL}/${config.META_GRAPH_API_VERSION}/dialog/oauth?${authParams.toString()}`;
+  }
 
   return { authUrl, encryptedStateCookie };
 }
@@ -361,6 +382,7 @@ export async function completeMetaOAuthCallback(input: {
         ? debugData.data_access_expires_at * 1000
         : null,
     tokenType: "long_lived_user",
+    isMock: isMetaMockModeEnabled() || undefined,
   });
 
   const saved = await upsertMetaConnection({

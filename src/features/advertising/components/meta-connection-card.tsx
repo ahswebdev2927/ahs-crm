@@ -61,6 +61,7 @@ export interface MetaConnectionCardData {
     metaUserName: string;
     grantedScopes: string[];
     dataAccessExpiresAt: number | null;
+    isMock?: boolean;
   } | null;
   connectedAssets: {
     businesses: Array<{ id: string; name: string }>;
@@ -203,7 +204,16 @@ export function MetaConnectionCard({
             <MetaLogoMark />
           </div>
 
-          {isConnected ? (
+          <div className="flex items-center gap-1.5">
+            {connection?.meta?.isMock && (
+              <Badge
+                variant="outline"
+                className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px]"
+              >
+                Mock Environment
+              </Badge>
+            )}
+            {isConnected ? (
             <Badge className="bg-emerald-500/15 text-emerald-700 border-emerald-500/30 text-[11px] gap-1">
               <CheckCircle2 className="h-3 w-3" />
               <span>Connected</span>
@@ -218,6 +228,7 @@ export function MetaConnectionCard({
               Disconnected
             </Badge>
           )}
+          </div>
         </div>
 
         <CardTitle className="text-base font-semibold">Meta Lead Ads</CardTitle>

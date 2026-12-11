@@ -147,6 +147,7 @@ export const metaConnectionMetadataSchema = z.object({
   grantedScopes: z.array(z.string()),
   dataAccessExpiresAt: z.number().int().nonnegative().nullable(),
   tokenType: z.literal("long_lived_user"),
+  isMock: z.boolean().optional(),
 });
 
 export type MetaConnectionMetadata = z.infer<typeof metaConnectionMetadataSchema>;

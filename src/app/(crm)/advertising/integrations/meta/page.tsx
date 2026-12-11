@@ -12,6 +12,7 @@ import {
 } from "@/features/advertising/services/meta-sync.service";
 import { metaConnectionMetadataSchema } from "@/features/advertising/schemas/meta-oauth.schema";
 import { MetaIntegrationWorkspace } from "@/features/advertising/components/meta-integration-workspace";
+import { isMetaMockModeEnabled } from "@/features/advertising/services/__mocks__/meta-mock-config";
 import { getSessionUser } from "@/features/auth/services/authorization.service";
 
 export const dynamic = "force-dynamic";
@@ -46,16 +47,21 @@ export default async function MetaIntegrationPage() {
   );
 
   let metaUserName: string | null = null;
+  let isMockConnection = false;
   if (connection?.metadata) {
     try {
       const parsed = metaConnectionMetadataSchema.safeParse(JSON.parse(connection.metadata));
       if (parsed.success) {
         metaUserName = parsed.data.metaUserName;
+        isMockConnection = Boolean(parsed.data.isMock);
       }
     } catch {
       metaUserName = null;
     }
   }
+
+  const isMockMode = isMetaMockModeEnabled();
+  const isSuperAdmin = user?.role.code === "super_admin";
 
   const initialStatus = connection?.status ?? "missing";
 
@@ -77,6 +83,9 @@ export default async function MetaIntegrationPage() {
         reps={reps}
         metaUserName={metaUserName}
         canManage={canManage}
+        isMockMode={isMockMode}
+        isSuperAdmin={isSuperAdmin}
+        isMockConnection={isMockConnection}
       />
     </React.Suspense>
   );
