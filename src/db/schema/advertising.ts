@@ -47,6 +47,12 @@ export const adPlatformConnections = sqliteTable(
     uniqueIndex("ad_platform_connections_client_meta_uidx")
       .on(t.customerId, t.platform)
       .where(sql`${t.platform} = 'meta' AND ${t.ownershipType} = 'client' AND ${t.customerId} IS NOT NULL`),
+    uniqueIndex("ad_platform_connections_ahs_google_uidx")
+      .on(t.platform)
+      .where(sql`${t.platform} = 'google' AND ${t.ownershipType} = 'ahs' AND ${t.customerId} IS NULL`),
+    uniqueIndex("ad_platform_connections_client_google_uidx")
+      .on(t.customerId, t.platform)
+      .where(sql`${t.platform} = 'google' AND ${t.ownershipType} = 'client' AND ${t.customerId} IS NOT NULL`),
     check(
       "ad_platform_connections_ownership_chk",
       sql`(${t.ownershipType} = 'ahs' AND ${t.customerId} IS NULL) OR (${t.ownershipType} = 'client' AND ${t.customerId} IS NOT NULL)`

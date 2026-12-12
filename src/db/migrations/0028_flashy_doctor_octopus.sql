@@ -1,0 +1,2 @@
+CREATE UNIQUE INDEX `ad_platform_connections_ahs_google_uidx` ON `ad_platform_connections` (`platform`) WHERE "ad_platform_connections"."platform" = 'google' AND "ad_platform_connections"."ownership_type" = 'ahs' AND "ad_platform_connections"."customer_id" IS NULL;--> statement-breakpoint
+CREATE UNIQUE INDEX `ad_platform_connections_client_google_uidx` ON `ad_platform_connections` (`customer_id`,`platform`) WHERE "ad_platform_connections"."platform" = 'google' AND "ad_platform_connections"."ownership_type" = 'client' AND "ad_platform_connections"."customer_id" IS NOT NULL;
