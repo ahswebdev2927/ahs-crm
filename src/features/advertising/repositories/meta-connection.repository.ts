@@ -1,13 +1,19 @@
 import crypto from "crypto";
-import { and, eq, isNotNull, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, eq, isNull, sql, type SQL } from "drizzle-orm";
 import { db } from "@/db";
-import { adPlatformAccounts, adPlatformConnections, oauthStates } from "@/db/schema";
+import { adPlatformAccounts, adPlatformConnections } from "@/db/schema";
 import {
   metaOwnershipScopeSchema,
   type MetaOwnershipScope,
 } from "../schemas/meta-oauth.schema";
+import {
+  consumeOAuthStateAtomically as consumeProviderOAuthStateAtomically,
+  createOAuthStateRecord,
+  purgeExpiredOAuthStates,
+  type CreateOAuthStateInput,
+} from "./oauth-state.repository";
 
-const CONSUMED_OAUTH_STATE_RETENTION_MS = 24 * 60 * 60 * 1000;
+export { createOAuthStateRecord, purgeExpiredOAuthStates, type CreateOAuthStateInput };
 
 function assertOwnershipScope(scope: MetaOwnershipScope): MetaOwnershipScope {
   return metaOwnershipScopeSchema.parse(scope);
@@ -31,64 +37,6 @@ function buildConnectionOwnershipWhere(scope: MetaOwnershipScope): SQL {
   )!;
 }
 
-function buildOAuthStateCustomerWhere(scope: MetaOwnershipScope): SQL {
-  const validScope = assertOwnershipScope(scope);
-
-  if (validScope.ownershipType === "ahs") {
-    return isNull(oauthStates.customerId);
-  }
-
-  return eq(oauthStates.customerId, validScope.customerId);
-}
-
-export interface CreateOAuthStateInput {
-  id: string;
-  provider: "meta" | "google";
-  nonceHash: string;
-  userId: string;
-  ownershipScope: MetaOwnershipScope;
-  expiresAt: number;
-  createdAt: number;
-}
-
-/**
- * Persists a short-lived hashed OAuth state nonce bound to user and ownership scope.
- */
-export async function createOAuthStateRecord(input: CreateOAuthStateInput) {
-  const scope = assertOwnershipScope(input.ownershipScope);
-
-  const [created] = await db
-    .insert(oauthStates)
-    .values({
-      id: input.id,
-      provider: input.provider,
-      nonceHash: input.nonceHash,
-      userId: input.userId,
-      customerId: scope.customerId,
-      expiresAt: input.expiresAt,
-      consumedAt: null,
-      createdAt: input.createdAt,
-    })
-    .returning();
-
-  return created;
-}
-
-/**
- * Opportunistically purges expired or old consumed OAuth state nonces.
- */
-export async function purgeExpiredOAuthStates(now: number): Promise<void> {
-  const consumedCutoff = now - CONSUMED_OAUTH_STATE_RETENTION_MS;
-  await db
-    .delete(oauthStates)
-    .where(
-      or(
-        lt(oauthStates.expiresAt, now),
-        and(isNotNull(oauthStates.consumedAt), lt(oauthStates.createdAt, consumedCutoff))
-      )
-    );
-}
-
 export interface ConsumeOAuthStateInput {
   nonceHash: string;
   userId: string;
@@ -97,30 +45,19 @@ export interface ConsumeOAuthStateInput {
 }
 
 /**
- * Atomically consumes an unconsumed, unexpired OAuth state nonce.
+ * Atomically consumes an unconsumed, unexpired Meta OAuth state nonce.
  * Returns true if exactly one matching row was updated.
  */
 export async function consumeOAuthStateAtomically(
   input: ConsumeOAuthStateInput
 ): Promise<boolean> {
-  const scope = assertOwnershipScope(input.ownershipScope);
-
-  const updated = await db
-    .update(oauthStates)
-    .set({ consumedAt: input.now })
-    .where(
-      and(
-        eq(oauthStates.nonceHash, input.nonceHash),
-        eq(oauthStates.provider, "meta"),
-        eq(oauthStates.userId, input.userId),
-        buildOAuthStateCustomerWhere(scope),
-        isNull(oauthStates.consumedAt),
-        sql`${oauthStates.expiresAt} > ${input.now}`
-      )
-    )
-    .returning({ id: oauthStates.id });
-
-  return updated.length === 1;
+  return consumeProviderOAuthStateAtomically({
+    provider: "meta",
+    nonceHash: input.nonceHash,
+    userId: input.userId,
+    ownershipScope: input.ownershipScope,
+    now: input.now,
+  });
 }
 
 /**

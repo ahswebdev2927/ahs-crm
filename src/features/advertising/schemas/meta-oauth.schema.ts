@@ -1,22 +1,17 @@
 import { z } from "zod";
 import { META_DEFAULT_GRAPH_API_VERSION } from "../constants/meta.constants";
+import {
+  platformOwnershipScopeSchema,
+  type PlatformOwnershipScope,
+} from "./oauth-scope.schema";
 
 /**
  * Explicit ownership scope for Meta connections and OAuth state.
  * Callers must pass an explicit scope; omitted scopes must never silently default to AHS.
  */
-export const metaOwnershipScopeSchema = z.discriminatedUnion("ownershipType", [
-  z.object({
-    ownershipType: z.literal("ahs"),
-    customerId: z.null(),
-  }),
-  z.object({
-    ownershipType: z.literal("client"),
-    customerId: z.string().trim().min(1, "Customer ID is required for client-owned connections."),
-  }),
-]);
+export const metaOwnershipScopeSchema = platformOwnershipScopeSchema;
 
-export type MetaOwnershipScope = z.infer<typeof metaOwnershipScopeSchema>;
+export type MetaOwnershipScope = PlatformOwnershipScope;
 
 /**
  * Validates server-side Meta OAuth environment variables.
