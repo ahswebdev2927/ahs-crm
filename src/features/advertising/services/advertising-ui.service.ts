@@ -10,6 +10,7 @@ import {
 } from "@/db/schema";
 import type { IncomingLeadQueryInput } from "../schemas/advertising.schema";
 import { metaConnectionMetadataSchema } from "../schemas/meta-oauth.schema";
+import { googleConnectionMetadataSchema } from "../schemas/google-oauth.schema";
 import { findConnectedMetaAssetsSummary } from "../repositories/meta-asset.repository";
 import { getMetaWebhookStatusSummary } from "../repositories/meta-webhook.repository";
 import { getMetaIntegrationHealthSnapshot } from "../repositories/meta-recovery.repository";
@@ -254,18 +255,43 @@ export async function getPlatformConnectionsList() {
       dataAccessExpiresAt: number | null;
     } | null = null;
 
+    let safeGoogle: {
+      mccCustomerId: string;
+      googleUserEmail: string | null;
+      grantedScopes: string[];
+      hasRefreshToken: boolean;
+      lastTokenRefreshAt: number | null;
+      lastHealthCheckAt: number | null;
+    } | null = null;
+
     if (rawMetadata) {
       try {
-        const parsed = metaConnectionMetadataSchema.safeParse(JSON.parse(rawMetadata));
-        if (parsed.success) {
-          safeMeta = {
-            metaUserName: parsed.data.metaUserName,
-            grantedScopes: parsed.data.grantedScopes,
-            dataAccessExpiresAt: parsed.data.dataAccessExpiresAt,
-          };
+        const parsedJson = JSON.parse(rawMetadata);
+        if (rest.platform === "meta") {
+          const parsed = metaConnectionMetadataSchema.safeParse(parsedJson);
+          if (parsed.success) {
+            safeMeta = {
+              metaUserName: parsed.data.metaUserName,
+              grantedScopes: parsed.data.grantedScopes,
+              dataAccessExpiresAt: parsed.data.dataAccessExpiresAt,
+            };
+          }
+        } else if (rest.platform === "google") {
+          const parsed = googleConnectionMetadataSchema.safeParse(parsedJson);
+          if (parsed.success) {
+            safeGoogle = {
+              mccCustomerId: parsed.data.mccCustomerId,
+              googleUserEmail: parsed.data.googleUserEmail,
+              grantedScopes: parsed.data.grantedScopes,
+              hasRefreshToken: parsed.data.hasRefreshToken,
+              lastTokenRefreshAt: parsed.data.lastTokenRefreshAt,
+              lastHealthCheckAt: parsed.data.lastHealthCheckAt,
+            };
+          }
         }
       } catch {
         safeMeta = null;
+        safeGoogle = null;
       }
     }
 
@@ -287,6 +313,7 @@ export async function getPlatformConnectionsList() {
     return {
       ...rest,
       meta: safeMeta,
+      google: safeGoogle,
       connectedAssets,
       webhookSummary,
       healthSummary,
