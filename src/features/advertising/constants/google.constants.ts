@@ -63,3 +63,32 @@ export const GOOGLE_VERIFY_ACCOUNTS_RATE_LIMIT = {
   LIMIT: 15,
   WINDOW_MS: 60_000,
 } as const;
+
+export const GOOGLE_SYNC_JOB_TYPE = "google_metadata_sync";
+export const GOOGLE_SYNC_LEASE_TTL_MS = 5 * 60_000;
+export const GOOGLE_SYNC_PAGE_SIZE = 1000;
+export const GOOGLE_SYNC_MAX_PAGES = 20;
+
+export const GOOGLE_SYNC_RATE_LIMIT = {
+  KEY: "google_metadata_sync",
+  LIMIT: 10,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const GOOGLE_ADS_CAMPAIGNS_GAQL =
+  "SELECT campaign.id, campaign.resource_name, campaign.name, campaign.status, campaign.primary_status, campaign.advertising_channel_type, campaign.advertising_channel_sub_type, campaign.start_date_time, campaign.end_date_time, campaign_budget.id, campaign_budget.resource_name, campaign_budget.amount_micros, campaign_budget.total_amount_micros, campaign_budget.period FROM campaign WHERE campaign.status != 'REMOVED'";
+
+export const GOOGLE_ADS_AD_GROUPS_GAQL =
+  "SELECT ad_group.id, ad_group.resource_name, ad_group.name, ad_group.status, ad_group.primary_status, ad_group.type, campaign.id, campaign.resource_name FROM ad_group WHERE ad_group.status != 'REMOVED' AND campaign.status != 'REMOVED'";
+
+export const GOOGLE_ADS_AD_GROUP_ADS_GAQL =
+  "SELECT ad_group_ad.resource_name, ad_group_ad.status, ad_group_ad.primary_status, ad_group_ad.ad.id, ad_group_ad.ad.resource_name, ad_group_ad.ad.name, ad_group_ad.ad.type, ad_group_ad.ad.final_urls, ad_group_ad.ad.responsive_search_ad.headlines, ad_group.id, ad_group.resource_name, campaign.id FROM ad_group_ad WHERE ad_group_ad.status != 'REMOVED' AND ad_group.status != 'REMOVED' AND campaign.status != 'REMOVED'";
+
+export const GOOGLE_ADS_LEAD_FORM_ASSETS_GAQL =
+  "SELECT asset.id, asset.resource_name, asset.name, asset.type, asset.lead_form_asset.business_name, asset.lead_form_asset.headline, asset.lead_form_asset.description, asset.lead_form_asset.call_to_action_type, asset.lead_form_asset.call_to_action_description, asset.lead_form_asset.fields, asset.lead_form_asset.custom_question_fields, asset.lead_form_asset.privacy_policy_url, asset.lead_form_asset.post_submit_headline, asset.lead_form_asset.post_submit_description, asset.lead_form_asset.delivery_methods FROM asset WHERE asset.type = 'LEAD_FORM'";
+
+export const GOOGLE_ADS_CAMPAIGN_LEAD_FORM_ASSETS_GAQL =
+  "SELECT campaign_asset.resource_name, campaign_asset.campaign, campaign_asset.asset, campaign_asset.field_type, campaign_asset.status, campaign_asset.primary_status, campaign.id, asset.id FROM campaign_asset WHERE campaign_asset.field_type = 'LEAD_FORM' AND campaign_asset.status != 'REMOVED'";
+
+export const GOOGLE_ADS_CUSTOMER_LEAD_FORM_ASSETS_GAQL =
+  "SELECT customer_asset.resource_name, customer_asset.asset, customer_asset.field_type, customer_asset.status, customer_asset.primary_status, asset.id FROM customer_asset WHERE customer_asset.field_type = 'LEAD_FORM' AND customer_asset.status != 'REMOVED'";

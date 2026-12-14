@@ -23,18 +23,9 @@ import {
 } from "lucide-react";
 import type { MetaAdvertisingHierarchyDto } from "../repositories/meta-sync.repository";
 import type { MetaSyncStatusDto } from "../services/meta-sync.service";
+import type { SelectedAssignmentTarget } from "../types";
 
-export type SelectedAssignmentTarget =
-  | { type: "global" }
-  | { type: "campaign"; id: string; name: string; accountName: string }
-  | {
-      type: "ad";
-      id: string;
-      name: string;
-      campaignId: string;
-      campaignName: string;
-      adSetName: string;
-    };
+export type { SelectedAssignmentTarget };
 
 interface MetaHierarchySyncPanelProps {
   hierarchy: MetaAdvertisingHierarchyDto;

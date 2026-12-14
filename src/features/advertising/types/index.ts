@@ -139,3 +139,15 @@ export interface IncomingLeadItem {
   processedAt: Date | null;
   createdAt: Date;
 }
+
+export type SelectedAssignmentTarget =
+  | { type: "global" }
+  | { type: "campaign"; id: string; name: string; accountName: string }
+  | {
+      type: "ad";
+      id: string;
+      name: string;
+      campaignId: string;
+      campaignName: string;
+      adSetName: string;
+    };
