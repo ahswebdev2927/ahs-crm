@@ -12,6 +12,7 @@ import type { IncomingLeadQueryInput } from "../schemas/advertising.schema";
 import { metaConnectionMetadataSchema } from "../schemas/meta-oauth.schema";
 import { googleConnectionMetadataSchema } from "../schemas/google-oauth.schema";
 import { findConnectedMetaAssetsSummary } from "../repositories/meta-asset.repository";
+import { findConnectedGoogleAccountsSummary } from "../repositories/google-account.repository";
 import { getMetaWebhookStatusSummary } from "../repositories/meta-webhook.repository";
 import { getMetaIntegrationHealthSnapshot } from "../repositories/meta-recovery.repository";
 import { isMetaWebhookConfigured } from "./meta-webhook.service";
@@ -231,11 +232,13 @@ export async function getPlatformConnectionsList() {
     .orderBy(adPlatformConnections.platform);
 
   const ahsScope = { ownershipType: "ahs" as const, customerId: null };
-  const [ahsMetaSummary, ahsWebhookSummary, ahsHealthSnapshot] = await Promise.all([
-    findConnectedMetaAssetsSummary(ahsScope),
-    getMetaWebhookStatusSummary(ahsScope, isMetaWebhookConfigured()),
-    getMetaIntegrationHealthSnapshot(ahsScope),
-  ]);
+  const [ahsMetaSummary, ahsGoogleSummary, ahsWebhookSummary, ahsHealthSnapshot] =
+    await Promise.all([
+      findConnectedMetaAssetsSummary(ahsScope),
+      findConnectedGoogleAccountsSummary(ahsScope),
+      getMetaWebhookStatusSummary(ahsScope, isMetaWebhookConfigured()),
+      getMetaIntegrationHealthSnapshot(ahsScope),
+    ]);
 
   const ahsHealthSummary = ahsHealthSnapshot.connection
     ? {
@@ -257,6 +260,9 @@ export async function getPlatformConnectionsList() {
 
     let safeGoogle: {
       mccCustomerId: string;
+      mccDescriptiveName: string | null;
+      mccVerifiedAt: number | null;
+      mccVerificationError: string | null;
       googleUserEmail: string | null;
       grantedScopes: string[];
       hasRefreshToken: boolean;
@@ -281,6 +287,9 @@ export async function getPlatformConnectionsList() {
           if (parsed.success) {
             safeGoogle = {
               mccCustomerId: parsed.data.mccCustomerId,
+              mccDescriptiveName: parsed.data.mccDescriptiveName ?? null,
+              mccVerifiedAt: parsed.data.mccVerifiedAt ?? null,
+              mccVerificationError: parsed.data.mccVerificationError ?? null,
               googleUserEmail: parsed.data.googleUserEmail,
               grantedScopes: parsed.data.grantedScopes,
               hasRefreshToken: parsed.data.hasRefreshToken,
@@ -300,6 +309,11 @@ export async function getPlatformConnectionsList() {
         ? ahsMetaSummary
         : null;
 
+    const connectedGoogleAccounts =
+      rest.platform === "google" && rest.ownershipType === "ahs" && rest.status === "connected"
+        ? ahsGoogleSummary
+        : null;
+
     const webhookSummary =
       rest.platform === "meta" && rest.ownershipType === "ahs"
         ? ahsWebhookSummary
@@ -315,6 +329,7 @@ export async function getPlatformConnectionsList() {
       meta: safeMeta,
       google: safeGoogle,
       connectedAssets,
+      connectedGoogleAccounts,
       webhookSummary,
       healthSummary,
     };

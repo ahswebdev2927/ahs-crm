@@ -62,6 +62,9 @@ export interface GoogleConnectionHealthSnapshot {
   status: "connected" | "disconnected" | "expired" | "error" | "missing";
   healthState: GoogleHealthState;
   mccCustomerId: string | null;
+  mccDescriptiveName: string | null;
+  mccVerifiedAt: number | null;
+  mccVerificationError: string | null;
   googleUserEmail: string | null;
   grantedScopes: string[];
   hasRefreshToken: boolean;
@@ -139,6 +142,7 @@ export function getGoogleOAuthConfig(): GoogleEnvConfig {
     GOOGLE_REDIRECT_URI: process.env.GOOGLE_REDIRECT_URI,
     GOOGLE_ADS_MCC_CUSTOMER_ID: process.env.GOOGLE_ADS_MCC_CUSTOMER_ID,
     GOOGLE_ADS_DEVELOPER_TOKEN: process.env.GOOGLE_ADS_DEVELOPER_TOKEN,
+    GOOGLE_ADS_API_VERSION: process.env.GOOGLE_ADS_API_VERSION,
     GOOGLE_TOKEN_ENCRYPTION_KEY: process.env.GOOGLE_TOKEN_ENCRYPTION_KEY,
   });
 
@@ -672,6 +676,9 @@ export async function getGoogleConnectionHealth(
       status: "missing",
       healthState: "disconnected",
       mccCustomerId: null,
+      mccDescriptiveName: null,
+      mccVerifiedAt: null,
+      mccVerificationError: null,
       googleUserEmail: null,
       grantedScopes: [],
       hasRefreshToken: false,
@@ -710,6 +717,9 @@ export async function getGoogleConnectionHealth(
     status: connection.status,
     healthState,
     mccCustomerId: meta?.mccCustomerId ?? null,
+    mccDescriptiveName: meta?.mccDescriptiveName ?? null,
+    mccVerifiedAt: meta?.mccVerifiedAt ?? null,
+    mccVerificationError: meta?.mccVerificationError ?? null,
     googleUserEmail: meta?.googleUserEmail ?? null,
     grantedScopes: meta?.grantedScopes ?? [],
     hasRefreshToken,

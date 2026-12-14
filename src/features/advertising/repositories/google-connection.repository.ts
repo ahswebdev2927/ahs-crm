@@ -29,7 +29,7 @@ function buildConnectionOwnershipWhere(scope: GoogleOwnershipScope): SQL {
   )!;
 }
 
-function mergeJsonMetadata(
+export function mergeJsonMetadata(
   existingMetadata: string | null,
   patch: Record<string, unknown>
 ): string {
@@ -249,7 +249,11 @@ export async function disconnectGoogleConnection(ownershipScope: GoogleOwnership
     if (!existing) return null;
 
     const updatedMetadata = existing.metadata
-      ? mergeJsonMetadata(existing.metadata, { hasRefreshToken: false })
+      ? mergeJsonMetadata(existing.metadata, {
+          hasRefreshToken: false,
+          mccVerifiedAt: null,
+          mccVerificationError: null,
+        })
       : null;
 
     const [updated] = await tx
@@ -314,6 +318,42 @@ export async function markGoogleConnectionStatus(input: {
       .set({
         status: input.status,
         errorMessage: input.errorMessage,
+        metadata: mergedMetadata,
+        updatedAt: new Date(),
+      })
+      .where(and(eq(adPlatformConnections.id, input.connectionId), whereClause))
+      .returning();
+
+    return updated ?? null;
+  });
+}
+
+/**
+ * Patches JSON metadata on the scoped Google connection without changing status.
+ */
+export async function updateGoogleConnectionMetadataPatch(input: {
+  connectionId: string;
+  ownershipScope: GoogleOwnershipScope;
+  metadataPatch: Record<string, unknown>;
+}) {
+  const whereClause = buildConnectionOwnershipWhere(input.ownershipScope);
+
+  return await db.transaction(async (tx) => {
+    const [existing] = await tx
+      .select({
+        id: adPlatformConnections.id,
+        metadata: adPlatformConnections.metadata,
+      })
+      .from(adPlatformConnections)
+      .where(and(eq(adPlatformConnections.id, input.connectionId), whereClause))
+      .limit(1);
+
+    if (!existing) return null;
+
+    const mergedMetadata = mergeJsonMetadata(existing.metadata, input.metadataPatch);
+    const [updated] = await tx
+      .update(adPlatformConnections)
+      .set({
         metadata: mergedMetadata,
         updatedAt: new Date(),
       })

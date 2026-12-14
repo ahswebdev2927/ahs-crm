@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { GOOGLE_ADS_DEFAULT_API_VERSION } from "../constants/google.constants";
 import { MIN_ENCRYPTION_SECRET_LENGTH } from "../utils/encryption";
 import {
   platformOwnershipScopeSchema,
@@ -42,6 +43,14 @@ export const googleEnvSchema = z
       .trim()
       .optional()
       .transform((value) => (value && value.length > 0 ? value : undefined)),
+    GOOGLE_ADS_API_VERSION: z.preprocess(
+      (value) => (typeof value === "string" && value.trim() === "" ? undefined : value),
+      z
+        .string()
+        .trim()
+        .regex(/^v\d+$/, "GOOGLE_ADS_API_VERSION must follow vXX format (e.g. v26).")
+        .default(GOOGLE_ADS_DEFAULT_API_VERSION)
+    ),
     GOOGLE_TOKEN_ENCRYPTION_KEY: z
       .string()
       .trim()
@@ -158,6 +167,9 @@ export const googleConnectionMetadataSchema = z.object({
   hasRefreshToken: z.boolean(),
   lastTokenRefreshAt: z.number().int().nonnegative().nullable(),
   lastHealthCheckAt: z.number().int().nonnegative().nullable(),
+  mccDescriptiveName: z.string().trim().min(1).nullable().optional().default(null),
+  mccVerifiedAt: z.number().int().nonnegative().nullable().optional().default(null),
+  mccVerificationError: z.string().trim().min(1).nullable().optional().default(null),
 });
 
 export type GoogleConnectionMetadata = z.infer<typeof googleConnectionMetadataSchema>;

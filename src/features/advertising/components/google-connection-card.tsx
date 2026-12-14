@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -16,6 +17,7 @@ import {
 } from "@/components/ui/dialog";
 import {
   AlertTriangle,
+  ArrowRight,
   CheckCircle2,
   ExternalLink,
   RefreshCw,
@@ -35,11 +37,25 @@ export interface GoogleConnectionCardData {
   connectedByName: string | null;
   google: {
     mccCustomerId: string;
+    mccDescriptiveName?: string | null;
+    mccVerifiedAt?: number | null;
+    mccVerificationError?: string | null;
     googleUserEmail: string | null;
     grantedScopes: string[];
     hasRefreshToken: boolean;
     lastTokenRefreshAt: number | null;
     lastHealthCheckAt: number | null;
+  } | null;
+  connectedGoogleAccounts?: {
+    mccCustomerId: string | null;
+    mccDescriptiveName: string | null;
+    mccVerifiedAt: number | null;
+    accounts: Array<{
+      id: string;
+      externalAccountId: string;
+      name: string;
+      currency: string;
+    }>;
   } | null;
 }
 
@@ -184,6 +200,9 @@ export function GoogleConnectionCard({
       ? GOOGLE_ERROR_REASON_MESSAGES[oauthReason ?? ""] ??
         "Unable to complete Google authorization. Please try connecting again."
       : null;
+
+  const selectedAccountsCount = connection?.connectedGoogleAccounts?.accounts.length ?? 0;
+  const isMccVerified = Boolean(connection?.google?.mccVerifiedAt);
 
   const accountLabel = !isConnected && !needsReconnect
     ? "Not connected"
@@ -369,10 +388,26 @@ export function GoogleConnectionCard({
           </div>
           <div className="flex items-center justify-between gap-3 px-3 py-2">
             <dt className="text-muted-foreground">MCC ID</dt>
+            <dd className="font-medium tabular-nums text-foreground flex items-center gap-1.5">
+              <span>
+                {isConnected || needsReconnect
+                  ? formatMccId(connection?.google?.mccCustomerId)
+                  : "—"}
+              </span>
+              {isConnected && isMccVerified && (
+                <Badge
+                  variant="outline"
+                  className="border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 text-[10px] px-1.5 py-0"
+                >
+                  Verified
+                </Badge>
+              )}
+            </dd>
+          </div>
+          <div className="flex items-center justify-between gap-3 px-3 py-2">
+            <dt className="text-muted-foreground">Child Accounts</dt>
             <dd className="font-medium tabular-nums text-foreground">
-              {isConnected || needsReconnect
-                ? formatMccId(connection?.google?.mccCustomerId)
-                : "—"}
+              {isConnected ? `${selectedAccountsCount} selected` : "—"}
             </dd>
           </div>
           <div className="flex items-center justify-between gap-3 px-3 py-2">
@@ -423,38 +458,51 @@ export function GoogleConnectionCard({
 
         <div className="space-y-2 pt-1">
           {isConnected ? (
-            canManage ? (
-              <div className="flex items-center gap-2">
+            <div className="space-y-2">
+              <Link href="/advertising/integrations/google" className="block">
                 <Button
                   type="button"
-                  variant="outline"
+                  variant={canManage ? "default" : "outline"}
                   size="sm"
-                  className="flex-1 text-xs gap-1.5"
-                  onClick={handleRefreshToken}
-                  disabled={isRefreshingToken || isDisconnecting}
+                  className="w-full text-xs justify-between"
                 >
-                  <RefreshCw
-                    className={`h-3.5 w-3.5 ${isRefreshingToken ? "animate-spin" : ""}`}
-                  />
-                  <span>{isRefreshingToken ? "Refreshing..." : "Refresh token"}</span>
+                  <span>{canManage ? "Manage Accounts" : "View Accounts"}</span>
+                  <ArrowRight className="h-3.5 w-3.5" />
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="text-xs gap-1.5 text-destructive hover:text-destructive"
-                  onClick={() => setDisconnectOpen(true)}
-                  disabled={isRefreshingToken || isDisconnecting}
-                >
-                  <Unlink className="h-3.5 w-3.5" />
-                  <span>Disconnect</span>
-                </Button>
-              </div>
-            ) : (
-              <p className="text-[11px] text-muted-foreground">
-                Requires <code className="font-mono">advertising:manage</code> to manage tokens.
-              </p>
-            )
+              </Link>
+              {canManage ? (
+                <div className="flex items-center gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="flex-1 text-xs gap-1.5"
+                    onClick={handleRefreshToken}
+                    disabled={isRefreshingToken || isDisconnecting}
+                  >
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${isRefreshingToken ? "animate-spin" : ""}`}
+                    />
+                    <span>{isRefreshingToken ? "Refreshing..." : "Refresh token"}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="text-xs gap-1.5 text-destructive hover:text-destructive"
+                    onClick={() => setDisconnectOpen(true)}
+                    disabled={isRefreshingToken || isDisconnecting}
+                  >
+                    <Unlink className="h-3.5 w-3.5" />
+                    <span>Disconnect</span>
+                  </Button>
+                </div>
+              ) : (
+                <p className="text-[11px] text-muted-foreground">
+                  Requires <code className="font-mono">advertising:manage</code> to manage tokens and child accounts.
+                </p>
+              )}
+            </div>
           ) : canManage ? (
             <div className="flex items-center gap-2">
               <a href="/api/integrations/google/connect" className="flex-1">
