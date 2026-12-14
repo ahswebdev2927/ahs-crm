@@ -23,6 +23,10 @@ import {
   type FetchLike,
 } from "../providers/google/google-oauth.client";
 import {
+  GoogleAdsApiError,
+  type GoogleAdsClientAuthContext,
+} from "../providers/google/google-ads.client";
+import {
   googleConnectionMetadataSchema,
   googleEnvSchema,
   googleOAuthCallbackQuerySchema,
@@ -829,4 +833,60 @@ export async function disconnectGoogleIntegration(
     disconnected: Boolean(disconnected),
     remoteRevoked,
   };
+}
+
+/**
+ * Executes a Google Ads API operation with a valid OAuth token and performs
+ * a single forced token refresh retry if Google responds with 401 UNAUTHENTICATED.
+ */
+export async function runWithGoogleAuthRetry<T>(
+  scope: GoogleOwnershipScope,
+  connectionId: string,
+  operation: (auth: GoogleAdsClientAuthContext) => Promise<T>,
+  deps?: GoogleOAuthDeps
+): Promise<{ result: T; auth: GoogleAdsClientAuthContext }> {
+  const config = getGoogleOAuthConfig();
+
+  const buildAuth = (accessToken: string): GoogleAdsClientAuthContext => ({
+    apiVersion: config.GOOGLE_ADS_API_VERSION,
+    accessToken,
+    developerToken: config.GOOGLE_ADS_DEVELOPER_TOKEN,
+  });
+
+  const firstToken = await getValidGoogleAccessToken(scope, { forceRefresh: false }, deps);
+  try {
+    const auth = buildAuth(firstToken);
+    const result = await operation(auth);
+    return { result, auth };
+  } catch (error) {
+    if (error instanceof GoogleAdsApiError && error.isUnauthenticated) {
+      const refreshedToken = await getValidGoogleAccessToken(
+        scope,
+        { forceRefresh: true },
+        deps
+      );
+      try {
+        const refreshedAuth = buildAuth(refreshedToken);
+        const retriedResult = await operation(refreshedAuth);
+        return { result: retriedResult, auth: refreshedAuth };
+      } catch (retryError) {
+        if (retryError instanceof GoogleAdsApiError && retryError.isUnauthenticated) {
+          await markGoogleConnectionStatus({
+            connectionId,
+            ownershipScope: scope,
+            status: "expired",
+            errorMessage:
+              "Google Ads rejected the refreshed OAuth token. Please reconnect Google Ads.",
+          });
+          throw new AppError(
+            "Google Ads rejected the OAuth token. Please reconnect Google Ads.",
+            401,
+            "GOOGLE_CONSENT_REVOKED"
+          );
+        }
+        throw retryError;
+      }
+    }
+    throw error;
+  }
 }
