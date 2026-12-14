@@ -18,6 +18,10 @@ import {
   getMetaSyncStatus,
 } from "../services/meta-sync.service";
 import {
+  getGoogleAdvertisingHierarchy,
+  getGoogleSyncStatus,
+} from "../services/google-sync.service";
+import {
   incomingLeadQuerySchema,
   saveCampaignAssignmentSchema,
   type IncomingLeadQueryInput,
@@ -58,6 +62,16 @@ export async function getAdvertisingHierarchyAction() {
   const [hierarchy, syncStatus] = await Promise.all([
     getMetaAdvertisingHierarchy(scope),
     getMetaSyncStatus(scope),
+  ]);
+  return { hierarchy, syncStatus };
+}
+
+export async function getGoogleAdvertisingHierarchyAction() {
+  await checkPermission("advertising:view");
+  const scope = { ownershipType: "ahs" as const, customerId: null };
+  const [hierarchy, syncStatus] = await Promise.all([
+    getGoogleAdvertisingHierarchy(scope),
+    getGoogleSyncStatus(scope),
   ]);
   return { hierarchy, syncStatus };
 }
