@@ -6,6 +6,10 @@ import {
   getMetaAdvertisingHierarchy,
   getMetaSyncStatus,
 } from "@/features/advertising/services/meta-sync.service";
+import {
+  getGoogleAdvertisingHierarchy,
+  getGoogleSyncStatus,
+} from "@/features/advertising/services/google-sync.service";
 import { CampaignsWorkspace } from "@/features/advertising/components/campaigns-workspace";
 
 export const dynamic = "force-dynamic";
@@ -13,12 +17,15 @@ export const dynamic = "force-dynamic";
 export default async function CampaignsAndRulesPage() {
   const scope = { ownershipType: "ahs" as const, customerId: null };
 
-  const [user, hierarchy, syncStatus, reps] = await Promise.all([
-    getSessionUser(),
-    getMetaAdvertisingHierarchy(scope),
-    getMetaSyncStatus(scope),
-    getEligibleSalesReps(),
-  ]);
+  const [user, hierarchy, syncStatus, googleHierarchy, googleSyncStatus, reps] =
+    await Promise.all([
+      getSessionUser(),
+      getMetaAdvertisingHierarchy(scope),
+      getMetaSyncStatus(scope),
+      getGoogleAdvertisingHierarchy(scope),
+      getGoogleSyncStatus(scope),
+      getEligibleSalesReps(),
+    ]);
 
   const canManage = Boolean(
     user &&
@@ -27,11 +34,21 @@ export default async function CampaignsAndRulesPage() {
   );
 
   return (
-    <CampaignsWorkspace
-      initialHierarchy={hierarchy}
-      initialSyncStatus={syncStatus}
-      reps={reps}
-      canManage={canManage}
-    />
+    <React.Suspense
+      fallback={
+        <div className="rounded-lg border border-border/80 bg-muted/10 p-8 text-center text-xs text-muted-foreground">
+          Loading campaigns and assignment rules...
+        </div>
+      }
+    >
+      <CampaignsWorkspace
+        initialHierarchy={hierarchy}
+        initialSyncStatus={syncStatus}
+        initialGoogleHierarchy={googleHierarchy}
+        initialGoogleSyncStatus={googleSyncStatus}
+        reps={reps}
+        canManage={canManage}
+      />
+    </React.Suspense>
   );
 }

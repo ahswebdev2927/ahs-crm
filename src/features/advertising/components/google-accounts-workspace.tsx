@@ -2,28 +2,78 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Alert, AlertDescription } from "@/components/ui/alert";
-import { AlertTriangle, ArrowLeft, CheckCircle2, ExternalLink } from "lucide-react";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckCircle2,
+  ExternalLink,
+  FolderKanban,
+  Layers,
+} from "lucide-react";
+import { getGoogleAdvertisingHierarchyAction } from "../actions/advertising.actions";
 import type { GoogleConnectionHealthSnapshot } from "../services/google-oauth.service";
 import type { ConnectedGoogleAccountsSummary } from "../repositories/google-account.repository";
+import type { GoogleAdvertisingHierarchyDto } from "../repositories/google-sync.repository";
+import type { GoogleSyncStatusDto } from "../services/google-sync.service";
 import { GoogleChildAccountsManager } from "./google-child-accounts-manager";
 import { GoogleChildAccountsReadOnlySummary } from "./google-child-accounts-readonly-summary";
+import { GoogleHierarchySyncPanel } from "./google-hierarchy-sync-panel";
+
+type GoogleWorkspaceTab = "accounts" | "campaigns";
+
+function normalizeGoogleWorkspaceTab(raw: string | null): GoogleWorkspaceTab {
+  return raw === "campaigns" ? "campaigns" : "accounts";
+}
 
 interface GoogleAccountsWorkspaceProps {
   health: GoogleConnectionHealthSnapshot;
   connectedSummary: ConnectedGoogleAccountsSummary;
+  initialHierarchy: GoogleAdvertisingHierarchyDto;
+  initialSyncStatus: GoogleSyncStatusDto;
   canManage: boolean;
 }
 
 export function GoogleAccountsWorkspace({
   health,
   connectedSummary,
+  initialHierarchy,
+  initialSyncStatus,
   canManage,
 }: GoogleAccountsWorkspaceProps) {
+  const router = useRouter();
+  const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const activeTab = normalizeGoogleWorkspaceTab(searchParams.get("tab"));
+
+  const [hierarchy, setHierarchy] = React.useState(initialHierarchy);
+  const [syncStatus, setSyncStatus] = React.useState(initialSyncStatus);
+
   const isConnected = health.status === "connected";
   const needsReconnect = health.status === "expired" || health.status === "error";
+
+  const handleTabChange = React.useCallback(
+    (nextValue: string) => {
+      const nextTab = normalizeGoogleWorkspaceTab(nextValue);
+      if (nextTab === activeTab) return;
+      const params = new URLSearchParams(searchParams.toString());
+      params.set("tab", nextTab);
+      const query = params.toString();
+      router.replace(query ? `${pathname}?${query}` : pathname, { scroll: false });
+    },
+    [activeTab, pathname, router, searchParams]
+  );
+
+  const refreshHierarchy = React.useCallback(async () => {
+    const next = await getGoogleAdvertisingHierarchyAction();
+    setHierarchy(next.hierarchy);
+    setSyncStatus(next.syncStatus);
+    router.refresh();
+  }, [router]);
 
   return (
     <div className="space-y-6">
@@ -57,7 +107,7 @@ export function GoogleAccountsWorkspace({
               )}
             </div>
             <p className="text-xs text-muted-foreground">
-              Manage AHS Google Ads Manager Account (MCC) verification and selected child advertising accounts.
+              Manage AHS Google Ads Manager Account (MCC), selected child accounts, and synchronized campaign metadata.
             </p>
           </div>
         </div>
@@ -79,17 +129,48 @@ export function GoogleAccountsWorkspace({
         </Alert>
       )}
 
-      {canManage ? (
-        <GoogleChildAccountsManager
-          initialConnectionStatus={health.status}
-          canManage={canManage}
-        />
-      ) : (
-        <GoogleChildAccountsReadOnlySummary
-          summary={connectedSummary}
-          googleUserEmail={health.googleUserEmail}
-        />
-      )}
+      <Tabs
+        value={activeTab}
+        onValueChange={(value) => handleTabChange(String(value))}
+        className="space-y-4"
+      >
+        <div className="border-b border-border/80 overflow-x-auto no-scrollbar">
+          <TabsList variant="line" className="h-10 gap-2 sm:gap-4 px-0">
+            <TabsTrigger value="accounts" className="text-xs sm:text-sm gap-1.5 px-2.5 py-2">
+              <Layers className="h-3.5 w-3.5" />
+              <span>MCC &amp; Child Accounts</span>
+            </TabsTrigger>
+            <TabsTrigger value="campaigns" className="text-xs sm:text-sm gap-1.5 px-2.5 py-2">
+              <FolderKanban className="h-3.5 w-3.5" />
+              <span>Campaigns &amp; Hierarchy</span>
+            </TabsTrigger>
+          </TabsList>
+        </div>
+
+        <TabsContent value="accounts" className="mt-0">
+          {canManage ? (
+            <GoogleChildAccountsManager
+              initialConnectionStatus={health.status}
+              canManage={canManage}
+            />
+          ) : (
+            <GoogleChildAccountsReadOnlySummary
+              summary={connectedSummary}
+              googleUserEmail={health.googleUserEmail}
+            />
+          )}
+        </TabsContent>
+
+        <TabsContent value="campaigns" className="mt-0">
+          <GoogleHierarchySyncPanel
+            hierarchy={hierarchy}
+            syncStatus={syncStatus}
+            onSyncCompleted={refreshHierarchy}
+            canManage={canManage}
+            campaignsHref="/advertising/campaigns?platform=google"
+          />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

@@ -2,6 +2,10 @@ import * as React from "react";
 import { ADVERTISING_PERMISSIONS } from "@/features/advertising/constants";
 import { getGoogleConnectionHealth } from "@/features/advertising/services/google-oauth.service";
 import { findConnectedGoogleAccountsSummary } from "@/features/advertising/repositories/google-account.repository";
+import {
+  getGoogleAdvertisingHierarchy,
+  getGoogleSyncStatus,
+} from "@/features/advertising/services/google-sync.service";
 import { GoogleAccountsWorkspace } from "@/features/advertising/components/google-accounts-workspace";
 import { getSessionUser } from "@/features/auth/services/authorization.service";
 
@@ -10,11 +14,14 @@ export const dynamic = "force-dynamic";
 export default async function GoogleIntegrationPage() {
   const ahsScope = { ownershipType: "ahs" as const, customerId: null };
 
-  const [user, health, connectedSummary] = await Promise.all([
-    getSessionUser(),
-    getGoogleConnectionHealth(ahsScope),
-    findConnectedGoogleAccountsSummary(ahsScope),
-  ]);
+  const [user, health, connectedSummary, initialHierarchy, initialSyncStatus] =
+    await Promise.all([
+      getSessionUser(),
+      getGoogleConnectionHealth(ahsScope),
+      findConnectedGoogleAccountsSummary(ahsScope),
+      getGoogleAdvertisingHierarchy(ahsScope),
+      getGoogleSyncStatus(ahsScope),
+    ]);
 
   const canManage = Boolean(
     user &&
@@ -33,6 +40,8 @@ export default async function GoogleIntegrationPage() {
       <GoogleAccountsWorkspace
         health={health}
         connectedSummary={connectedSummary}
+        initialHierarchy={initialHierarchy}
+        initialSyncStatus={initialSyncStatus}
         canManage={canManage}
       />
     </React.Suspense>

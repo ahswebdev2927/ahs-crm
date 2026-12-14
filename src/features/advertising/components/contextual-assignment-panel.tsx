@@ -26,8 +26,7 @@ import {
   getAssignmentRulesAction,
   saveAssignmentRulesAction,
 } from "../actions/advertising.actions";
-import type { AssignmentMethod } from "../types";
-import type { SelectedAssignmentTarget } from "./meta-hierarchy-sync-panel";
+import type { AssignmentMethod, SelectedAssignmentTarget } from "../types";
 
 export interface EligibleRepItem {
   id: string;
