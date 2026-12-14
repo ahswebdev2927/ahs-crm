@@ -3,13 +3,21 @@ import { AppError } from "@/lib/errors/AppError";
 import { logger } from "@/lib/logger";
 import { sanitizeUrlForLog } from "@/lib/api/withErrorHandling";
 import {
+  GOOGLE_ADS_AD_GROUPS_GAQL,
+  GOOGLE_ADS_AD_GROUP_ADS_GAQL,
   GOOGLE_ADS_API_BASE_URL,
+  GOOGLE_ADS_CAMPAIGNS_GAQL,
+  GOOGLE_ADS_CAMPAIGN_LEAD_FORM_ASSETS_GAQL,
   GOOGLE_ADS_CUSTOMER_CLIENT_GAQL,
+  GOOGLE_ADS_CUSTOMER_LEAD_FORM_ASSETS_GAQL,
   GOOGLE_ADS_CUSTOMER_PROBE_GAQL,
   GOOGLE_ADS_DEFAULT_API_VERSION,
   GOOGLE_ADS_DISCOVERY_MAX_PAGES,
   GOOGLE_ADS_DISCOVERY_PAGE_SIZE,
+  GOOGLE_ADS_LEAD_FORM_ASSETS_GAQL,
   GOOGLE_API_TIMEOUT_MS,
+  GOOGLE_SYNC_MAX_PAGES,
+  GOOGLE_SYNC_PAGE_SIZE,
 } from "../../constants/google.constants";
 import {
   googleAdsErrorResponseSchema,
@@ -21,6 +29,20 @@ import {
   type NormalizedGoogleCustomerClient,
   type NormalizedGoogleCustomerProbe,
 } from "../../schemas/google-discovery.schema";
+import {
+  googleAdGroupAdSearchRowSchema,
+  googleAdGroupSearchRowSchema,
+  googleCampaignLeadFormLinkRowSchema,
+  googleCampaignSearchRowSchema,
+  googleCustomerLeadFormLinkRowSchema,
+  googleLeadFormAssetSearchRowSchema,
+  type NormalizedGoogleAd,
+  type NormalizedGoogleAdGroup,
+  type NormalizedGoogleCampaign,
+  type NormalizedGoogleCampaignLeadFormLink,
+  type NormalizedGoogleCustomerLeadFormLink,
+  type NormalizedGoogleLeadFormAsset,
+} from "../../schemas/google-sync.schema";
 import type { FetchLike } from "./google-oauth.client";
 
 const MAX_GOOGLE_RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
@@ -532,4 +554,137 @@ export async function probeGoogleChildCustomer(
   }
 
   return res.items[0];
+}
+
+export interface GoogleAdsChildQueryInput extends GoogleAdsClientAuthContext {
+  mccCustomerId: string;
+  childCustomerId: string;
+  pageSize?: number;
+  maxPages?: number;
+}
+
+export interface GoogleAdsPaginatedResult<T> {
+  items: T[];
+  truncated: boolean;
+  pagesFetched: number;
+}
+
+function runChildGaqlQuery<T>(
+  input: GoogleAdsChildQueryInput,
+  query: string,
+  operation: string,
+  rowSchema: z.ZodType<T, z.ZodTypeDef, unknown>,
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<GoogleAdsPaginatedResult<T>> {
+  return searchGoogleAdsGaqlPaginated(
+    {
+      apiVersion: input.apiVersion,
+      accessToken: input.accessToken,
+      developerToken: input.developerToken,
+      customerId: input.childCustomerId,
+      loginCustomerId: input.mccCustomerId,
+      query,
+      operation,
+      pageSize: input.pageSize ?? GOOGLE_SYNC_PAGE_SIZE,
+      maxPages: input.maxPages ?? GOOGLE_SYNC_MAX_PAGES,
+    },
+    rowSchema,
+    fetchFn
+  );
+}
+
+/**
+ * Fetches all non-REMOVED campaigns and their attached budget metadata for a Google Ads child account.
+ */
+export function fetchGoogleCampaigns(
+  input: GoogleAdsChildQueryInput,
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<GoogleAdsPaginatedResult<NormalizedGoogleCampaign>> {
+  return runChildGaqlQuery(
+    input,
+    GOOGLE_ADS_CAMPAIGNS_GAQL,
+    "fetch_google_campaigns",
+    googleCampaignSearchRowSchema,
+    fetchFn
+  );
+}
+
+/**
+ * Fetches all non-REMOVED ad groups belonging to non-REMOVED campaigns for a Google Ads child account.
+ */
+export function fetchGoogleAdGroups(
+  input: GoogleAdsChildQueryInput,
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<GoogleAdsPaginatedResult<NormalizedGoogleAdGroup>> {
+  return runChildGaqlQuery(
+    input,
+    GOOGLE_ADS_AD_GROUPS_GAQL,
+    "fetch_google_ad_groups",
+    googleAdGroupSearchRowSchema,
+    fetchFn
+  );
+}
+
+/**
+ * Fetches all non-REMOVED ads inside active/paused ad groups and campaigns for a Google Ads child account.
+ */
+export function fetchGoogleAds(
+  input: GoogleAdsChildQueryInput,
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<GoogleAdsPaginatedResult<NormalizedGoogleAd>> {
+  return runChildGaqlQuery(
+    input,
+    GOOGLE_ADS_AD_GROUP_ADS_GAQL,
+    "fetch_google_ads",
+    googleAdGroupAdSearchRowSchema,
+    fetchFn
+  );
+}
+
+/**
+ * Fetches all LEAD_FORM assets defined in a Google Ads child account.
+ */
+export function fetchGoogleLeadFormAssets(
+  input: GoogleAdsChildQueryInput,
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<GoogleAdsPaginatedResult<NormalizedGoogleLeadFormAsset>> {
+  return runChildGaqlQuery(
+    input,
+    GOOGLE_ADS_LEAD_FORM_ASSETS_GAQL,
+    "fetch_google_lead_form_assets",
+    googleLeadFormAssetSearchRowSchema,
+    fetchFn
+  );
+}
+
+/**
+ * Fetches campaign-level LEAD_FORM asset associations (campaign_asset) for a Google Ads child account.
+ */
+export function fetchGoogleCampaignLeadFormLinks(
+  input: GoogleAdsChildQueryInput,
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<GoogleAdsPaginatedResult<NormalizedGoogleCampaignLeadFormLink>> {
+  return runChildGaqlQuery(
+    input,
+    GOOGLE_ADS_CAMPAIGN_LEAD_FORM_ASSETS_GAQL,
+    "fetch_google_campaign_lead_form_links",
+    googleCampaignLeadFormLinkRowSchema,
+    fetchFn
+  );
+}
+
+/**
+ * Fetches account-level LEAD_FORM asset associations (customer_asset) for a Google Ads child account.
+ */
+export function fetchGoogleCustomerLeadFormLinks(
+  input: GoogleAdsChildQueryInput,
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<GoogleAdsPaginatedResult<NormalizedGoogleCustomerLeadFormLink>> {
+  return runChildGaqlQuery(
+    input,
+    GOOGLE_ADS_CUSTOMER_LEAD_FORM_ASSETS_GAQL,
+    "fetch_google_customer_lead_form_links",
+    googleCustomerLeadFormLinkRowSchema,
+    fetchFn
+  );
 }
