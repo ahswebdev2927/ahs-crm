@@ -92,3 +92,12 @@ export const GOOGLE_ADS_CAMPAIGN_LEAD_FORM_ASSETS_GAQL =
 
 export const GOOGLE_ADS_CUSTOMER_LEAD_FORM_ASSETS_GAQL =
   "SELECT customer_asset.resource_name, customer_asset.asset, customer_asset.field_type, customer_asset.status, customer_asset.primary_status, asset.id FROM customer_asset WHERE customer_asset.field_type = 'LEAD_FORM' AND customer_asset.status != 'REMOVED'";
+
+export const GOOGLE_LEAD_RETRIEVAL_JOB_TYPE = "google_lead_retrieval";
+export const GOOGLE_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024; // 1 MB
+
+export const GOOGLE_WEBHOOK_INGEST_RATE_LIMIT = {
+  KEY: "google_webhook_ingest",
+  LIMIT: 300,
+  WINDOW_MS: 60_000,
+} as const;
