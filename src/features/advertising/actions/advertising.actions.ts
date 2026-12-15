@@ -21,6 +21,7 @@ import {
   getGoogleAdvertisingHierarchy,
   getGoogleSyncStatus,
 } from "../services/google-sync.service";
+import { getGoogleWebhookStatus } from "../services/google-webhook.service";
 import {
   incomingLeadQuerySchema,
   saveCampaignAssignmentSchema,
@@ -85,4 +86,9 @@ export async function saveAssignmentRulesAction(input: SaveCampaignAssignmentInp
 export async function getConnectionsAction() {
   await checkPermission("advertising:view");
   return await getPlatformConnectionsList();
+}
+
+export async function getGoogleWebhookStatusAction() {
+  await checkPermission("advertising:view");
+  return await getGoogleWebhookStatus();
 }
