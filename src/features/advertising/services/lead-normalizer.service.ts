@@ -3,6 +3,9 @@ import type {
   MetaGraphLeadFieldDataItem,
   MetaGraphLeadResponse,
 } from "../schemas/meta-lead.schema";
+import type { NormalizedGoogleLeadSubmission } from "../schemas/google-lead.schema";
+import { parseGoogleDateTime } from "../schemas/google-sync.schema";
+import type { GoogleWebhookPayload } from "../schemas/google-webhook.schema";
 import { formatLocationNotes } from "./column-mapping.service";
 
 /**
@@ -244,6 +247,170 @@ export function normalizeMetaLeadPayload(
       flattenedFields: flatFields,
       isOrganic: rawLead.is_organic ?? null,
       providerPlatform: rawLead.platform ?? null,
+    },
+  };
+}
+
+const GOOGLE_STANDARD_FIELD_MAP: Record<string, string> = {
+  FULL_NAME: "full_name",
+  FIRST_NAME: "first_name",
+  LAST_NAME: "last_name",
+  PHONE_NUMBER: "phone_number",
+  WORK_PHONE: "phone_number",
+  EMAIL: "email",
+  WORK_EMAIL: "email",
+  COMPANY_NAME: "company_name",
+  WORK_COMPANY_NAME: "company_name",
+  CITY: "city",
+  REGION: "state",
+  STATE: "state",
+  STREET_ADDRESS: "street_address",
+  POSTAL_CODE: "postal_code",
+  COUNTRY: "country",
+  JOB_TITLE: "job_title",
+};
+
+export interface GoogleLeadNormalizationHints {
+  formId?: string | null;
+  formName?: string | null;
+  adId?: string | null;
+  adName?: string | null;
+  adGroupId?: string | null;
+  adGroupName?: string | null;
+  campaignId?: string | null;
+  campaignName?: string | null;
+  gclId?: string | null;
+  receivedAt?: string | null;
+}
+
+export type GoogleLeadNormalizationSource =
+  | { kind: "api"; submission: NormalizedGoogleLeadSubmission }
+  | { kind: "webhook"; payload: GoogleWebhookPayload };
+
+function assignGoogleField(
+  target: Record<string, string>,
+  rawKey: string | undefined,
+  rawValue: string | undefined
+): void {
+  const key = rawKey?.trim();
+  const value = rawValue?.trim();
+  if (!key || !value) return;
+
+  const canonicalKey = GOOGLE_STANDARD_FIELD_MAP[key.toUpperCase()];
+  if (canonicalKey && !(canonicalKey in target)) {
+    target[canonicalKey] = value;
+  }
+  if (!(key in target)) {
+    target[key] = value;
+  }
+  const lowerKey = key.toLowerCase();
+  if (!(lowerKey in target)) {
+    target[lowerKey] = value;
+  }
+}
+
+/**
+ * Normalizes a Google Lead Form submission (from Google Ads API `lead_form_submission_data`
+ * or sanitized webhook `user_column_data` fallback) into the shared `NormalizedLead` contract.
+ */
+export function normalizeGoogleLeadPayload(
+  source: GoogleLeadNormalizationSource,
+  hints?: GoogleLeadNormalizationHints
+): NormalizedLead {
+  const flatFields: Record<string, string> = {};
+  const customQuestions: Array<{ question: string; answer: string }> = [];
+
+  if (source.kind === "api") {
+    for (const item of source.submission.fields) {
+      assignGoogleField(flatFields, item.fieldType, item.fieldValue);
+    }
+    for (const item of source.submission.customFields) {
+      assignGoogleField(flatFields, item.questionText, item.fieldValue);
+      customQuestions.push({
+        question: item.questionText,
+        answer: item.fieldValue,
+      });
+    }
+  } else {
+    for (const col of source.payload.user_column_data) {
+      const value = col.string_value?.trim();
+      if (!value) continue;
+      const key = col.column_id?.trim() || col.column_name?.trim();
+      if (!key) continue;
+
+      const isStandard = Boolean(GOOGLE_STANDARD_FIELD_MAP[key.toUpperCase()]);
+      assignGoogleField(flatFields, key, value);
+      if (col.column_name && col.column_name.trim() !== key) {
+        assignGoogleField(flatFields, col.column_name, value);
+      }
+      if (!isStandard) {
+        customQuestions.push({
+          question: col.column_name?.trim() || key,
+          answer: value,
+        });
+      }
+    }
+  }
+
+  const externalLeadId =
+    source.kind === "api" ? source.submission.id : source.payload.lead_id;
+  const formId =
+    (source.kind === "api" ? source.submission.formId : source.payload.form_id) ??
+    hints?.formId ??
+    null;
+  const campaignId =
+    (source.kind === "api"
+      ? source.submission.campaignId
+      : source.payload.campaign_id) ??
+    hints?.campaignId ??
+    null;
+  const adGroupId =
+    (source.kind === "api"
+      ? source.submission.adGroupId
+      : source.payload.adgroup_id) ??
+    hints?.adGroupId ??
+    null;
+  const adId =
+    (source.kind === "api"
+      ? source.submission.adId
+      : source.payload.creative_id) ??
+    hints?.adId ??
+    null;
+  const gclId =
+    (source.kind === "api" ? source.submission.gclid : source.payload.gcl_id) ??
+    hints?.gclId ??
+    null;
+
+  const combinedRaw: Record<string, unknown> = {
+    ...flatFields,
+    id: externalLeadId,
+    external_lead_id: externalLeadId,
+    form_id: formId,
+    form_name: hints?.formName ?? null,
+    ad_id: adId,
+    ad_name: hints?.adName ?? null,
+    ad_group_id: adGroupId,
+    ad_group_name: hints?.adGroupName ?? null,
+    campaign_id: campaignId,
+    campaign_name: hints?.campaignName ?? null,
+  };
+
+  const normalized = normalizeLeadPayload(combinedRaw, "google");
+  const apiSubmittedDate =
+    source.kind === "api"
+      ? parseGoogleDateTime(source.submission.submissionDateTime)
+      : null;
+  const submittedAt =
+    apiSubmittedDate?.toISOString() ?? toIsoTimestamp(hints?.receivedAt ?? undefined);
+
+  return {
+    ...normalized,
+    submittedAt,
+    customFields: {
+      source: source.kind,
+      gclId,
+      flattenedFields: flatFields,
+      customQuestions,
     },
   };
 }

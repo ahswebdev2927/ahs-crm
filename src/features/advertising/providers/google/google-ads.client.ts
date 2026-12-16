@@ -15,6 +15,7 @@ import {
   GOOGLE_ADS_DISCOVERY_MAX_PAGES,
   GOOGLE_ADS_DISCOVERY_PAGE_SIZE,
   GOOGLE_ADS_LEAD_FORM_ASSETS_GAQL,
+  GOOGLE_ADS_LEAD_FORM_SUBMISSION_FIELDS_SELECT,
   GOOGLE_API_TIMEOUT_MS,
   GOOGLE_SYNC_MAX_PAGES,
   GOOGLE_SYNC_PAGE_SIZE,
@@ -43,6 +44,11 @@ import {
   type NormalizedGoogleCustomerLeadFormLink,
   type NormalizedGoogleLeadFormAsset,
 } from "../../schemas/google-sync.schema";
+import {
+  googleLeadFormSubmissionRowSchema,
+  googleLeadIdSchema,
+  type NormalizedGoogleLeadSubmission,
+} from "../../schemas/google-lead.schema";
 import type { FetchLike } from "./google-oauth.client";
 
 const MAX_GOOGLE_RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
@@ -687,4 +693,37 @@ export function fetchGoogleCustomerLeadFormLinks(
     googleCustomerLeadFormLinkRowSchema,
     fetchFn
   );
+}
+
+/**
+ * Fetches a single Google Lead Form submission from `lead_form_submission_data` by lead ID.
+ * Returns `null` when the submission is not found or outside the 60-day retention window.
+ */
+export async function fetchGoogleLeadFormSubmissionById(
+  input: GoogleAdsChildQueryInput & { leadId: string },
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<NormalizedGoogleLeadSubmission | null> {
+  const parsedLeadId = googleLeadIdSchema.safeParse(input.leadId);
+  if (!parsedLeadId.success) {
+    throw new GoogleAdsApiError(
+      "Invalid Google lead submission ID.",
+      400,
+      "GOOGLE_ADS_INVALID_LEAD_ID"
+    );
+  }
+
+  const query = `${GOOGLE_ADS_LEAD_FORM_SUBMISSION_FIELDS_SELECT} WHERE lead_form_submission_data.id = '${parsedLeadId.data}' LIMIT 1`;
+  const res = await runChildGaqlQuery(
+    {
+      ...input,
+      pageSize: 1,
+      maxPages: 1,
+    },
+    query,
+    "fetch_google_lead_form_submission_by_id",
+    googleLeadFormSubmissionRowSchema,
+    fetchFn
+  );
+
+  return res.items[0] ?? null;
 }

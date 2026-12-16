@@ -4,6 +4,7 @@ import {
   normalizePhoneNumber,
   normalizeEmail,
   normalizeLeadPayload,
+  normalizeGoogleLeadPayload,
 } from "./lead-normalizer.service";
 
 describe("Phase 0.8 - Lead Normalizer Service Unit Tests", () => {
@@ -90,6 +91,93 @@ describe("Phase 0.8 - Lead Normalizer Service Unit Tests", () => {
       assert.equal(normalized.requirements, "Industrial HVAC Installation");
       assert.equal(normalized.campaignName, "Google Search Ads 2026");
       assert.equal(normalized.platform, "google");
+    });
+  });
+
+  describe("Google Lead Submission Normalization", () => {
+    it("normalizes Google Ads API submission with local hierarchy hints and custom questions", () => {
+      const normalized = normalizeGoogleLeadPayload(
+        {
+          kind: "api",
+          submission: {
+            id: "g-lead-1",
+            resourceName: "customers/1112223334/leadFormSubmissionData/g-lead-1",
+            formId: "5001",
+            campaignId: "1001",
+            adGroupId: null,
+            adId: null,
+            gclid: "gclid-123",
+            submissionDateTime: "2026-12-16 10:15:30",
+            fields: [
+              { fieldType: "FULL_NAME", fieldValue: "Vikram Desai" },
+              { fieldType: "PHONE_NUMBER", fieldValue: "+91 98200 11223" },
+              { fieldType: "EMAIL", fieldValue: "Vikram@Desai.in" },
+              { fieldType: "CITY", fieldValue: "Pune" },
+            ],
+            customFields: [
+              { questionText: "Service Needed", fieldValue: "Chiller AMC" },
+            ],
+          },
+        },
+        {
+          campaignName: "Pune Industrial HVAC",
+          formName: "Industrial Quote Form",
+        }
+      );
+
+      assert.equal(normalized.platform, "google");
+      assert.equal(normalized.externalLeadId, "g-lead-1");
+      assert.equal(normalized.name, "Vikram Desai");
+      assert.equal(normalized.phone, "9820011223");
+      assert.equal(normalized.email, "vikram@desai.in");
+      assert.equal(normalized.campaignId, "1001");
+      assert.equal(normalized.campaignName, "Pune Industrial HVAC");
+      assert.equal(normalized.adGroupId, null);
+      assert.equal(normalized.adId, null);
+      assert.equal(normalized.formId, "5001");
+      assert.equal(normalized.formName, "Industrial Quote Form");
+      assert.equal(normalized.submittedAt, "2026-12-16T10:15:30.000Z");
+      assert.ok(normalized.notes?.includes("Pune"));
+      assert.deepEqual(normalized.customFields?.customQuestions, [
+        { question: "Service Needed", answer: "Chiller AMC" },
+      ]);
+    });
+
+    it("normalizes webhook user_column_data fallback and preserves null for missing metadata", () => {
+      const normalized = normalizeGoogleLeadPayload(
+        {
+          kind: "webhook",
+          payload: {
+            lead_id: "g-wh-2",
+            google_key: "[REDACTED]",
+            form_id: "7001",
+            is_test: false,
+            user_column_data: [
+              { column_id: "EMAIL", string_value: "onlyemail@example.com" },
+              {
+                column_id: "CUSTOM_Q1",
+                column_name: "Preferred Time",
+                string_value: "Morning",
+              },
+            ],
+          },
+        },
+        { receivedAt: "2026-12-16T05:30:00.000Z" }
+      );
+
+      assert.equal(normalized.platform, "google");
+      assert.equal(normalized.externalLeadId, "g-wh-2");
+      assert.equal(normalized.name, "Unnamed Lead");
+      assert.equal(normalized.phone, null);
+      assert.equal(normalized.email, "onlyemail@example.com");
+      assert.equal(normalized.campaignId, null);
+      assert.equal(normalized.adGroupId, null);
+      assert.equal(normalized.adId, null);
+      assert.equal(normalized.formId, "7001");
+      assert.equal(normalized.submittedAt, "2026-12-16T05:30:00.000Z");
+      assert.deepEqual(normalized.customFields?.customQuestions, [
+        { question: "Preferred Time", answer: "Morning" },
+      ]);
     });
   });
 });

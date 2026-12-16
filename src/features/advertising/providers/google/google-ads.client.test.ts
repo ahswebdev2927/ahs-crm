@@ -8,6 +8,7 @@ import {
   fetchGoogleCampaigns,
   fetchGoogleCustomerLeadFormLinks,
   fetchGoogleLeadFormAssets,
+  fetchGoogleLeadFormSubmissionById,
   GoogleAdsApiError,
   listAccessibleGoogleCustomers,
   probeGoogleChildCustomer,
@@ -417,5 +418,85 @@ describe("Phase 3.3 — Google Ads REST v26 Client", () => {
     );
     assert.equal(truncatedRes.truncated, true);
     assert.equal(truncatedRes.pagesFetched, 1);
+  });
+
+  it("fetchGoogleLeadFormSubmissionById retrieves lead_form_submission_data and rejects unsafe leadIds", async () => {
+    let capturedBody = "";
+    const mockFetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      capturedBody = String(init?.body ?? "");
+      return new Response(
+        JSON.stringify({
+          results: [
+            {
+              leadFormSubmissionData: {
+                resourceName: "customers/1112223334/leadFormSubmissionData/lead-501",
+                id: "lead-501",
+                asset: "customers/1112223334/assets/5001",
+                campaign: "customers/1112223334/campaigns/1001",
+                adGroup: "customers/1112223334/adGroups/3001",
+                adGroupAd: "customers/1112223334/adGroupAds/3001~4001",
+                gclid: "gclid-xyz",
+                submissionDateTime: "2026-12-16 09:30:00",
+                leadFormSubmissionFields: [
+                  { fieldType: "FULL_NAME", fieldValue: "Ananya Rao" },
+                  { fieldType: "PHONE_NUMBER", fieldValue: "+91 9876543210" },
+                ],
+                customLeadFormSubmissionFields: [
+                  { questionText: "Capacity", fieldValue: "50 TR" },
+                ],
+              },
+            },
+          ],
+        }),
+        { status: 200 }
+      );
+    }) as typeof fetch;
+
+    const submission = await fetchGoogleLeadFormSubmissionById(
+      {
+        accessToken: "ya29.lead",
+        mccCustomerId: "1234567890",
+        childCustomerId: "1112223334",
+        leadId: "lead-501",
+      },
+      mockFetch
+    );
+
+    assert.ok(capturedBody.includes("WHERE lead_form_submission_data.id = 'lead-501' LIMIT 1"));
+    assert.ok(submission);
+    assert.equal(submission.id, "lead-501");
+    assert.equal(submission.formId, "5001");
+    assert.equal(submission.campaignId, "1001");
+    assert.equal(submission.adGroupId, "3001");
+    assert.equal(submission.adId, "4001");
+    assert.equal(submission.fields[0].fieldValue, "Ananya Rao");
+
+    const emptyFetch = (async () =>
+      new Response(JSON.stringify({ results: [] }), { status: 200 })) as typeof fetch;
+    const missing = await fetchGoogleLeadFormSubmissionById(
+      {
+        accessToken: "ya29.lead",
+        mccCustomerId: "1234567890",
+        childCustomerId: "1112223334",
+        leadId: "lead-404",
+      },
+      emptyFetch
+    );
+    assert.equal(missing, null);
+
+    await assert.rejects(
+      () =>
+        fetchGoogleLeadFormSubmissionById(
+          {
+            accessToken: "ya29.lead",
+            mccCustomerId: "1234567890",
+            childCustomerId: "1112223334",
+            leadId: "bad' OR '1'='1",
+          },
+          mockFetch
+        ),
+      (err: unknown) =>
+        err instanceof GoogleAdsApiError && err.errorCode === "GOOGLE_ADS_INVALID_LEAD_ID"
+    );
   });
 });
