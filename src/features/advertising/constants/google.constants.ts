@@ -94,6 +94,21 @@ export const GOOGLE_ADS_CUSTOMER_LEAD_FORM_ASSETS_GAQL =
   "SELECT customer_asset.resource_name, customer_asset.asset, customer_asset.field_type, customer_asset.status, customer_asset.primary_status, asset.id FROM customer_asset WHERE customer_asset.field_type = 'LEAD_FORM' AND customer_asset.status != 'REMOVED'";
 
 export const GOOGLE_LEAD_RETRIEVAL_JOB_TYPE = "google_lead_retrieval";
+export const GOOGLE_LEAD_RETRIEVAL_LEASE_TTL_MS = 2 * 60_000;
+export const GOOGLE_LEAD_RETRIEVAL_BATCH_LIMIT = 20;
+export const GOOGLE_LEAD_RETRIEVAL_MAX_BATCH_LIMIT = 50;
+
+export const GOOGLE_LEAD_RETRIEVAL_RATE_LIMIT = {
+  KEY: "google_lead_retrieval",
+  LIMIT: 20,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const GOOGLE_LEAD_PROCESSING_JOB_TYPE = "google_lead_processing";
+
+export const GOOGLE_ADS_LEAD_FORM_SUBMISSION_FIELDS_SELECT =
+  "SELECT lead_form_submission_data.id, lead_form_submission_data.resource_name, lead_form_submission_data.asset, lead_form_submission_data.campaign, lead_form_submission_data.ad_group, lead_form_submission_data.ad_group_ad, lead_form_submission_data.gclid, lead_form_submission_data.submission_date_time, lead_form_submission_data.lead_form_submission_fields, lead_form_submission_data.custom_lead_form_submission_fields FROM lead_form_submission_data";
+
 export const GOOGLE_WEBHOOK_MAX_BODY_BYTES = 1024 * 1024; // 1 MB
 
 export const GOOGLE_WEBHOOK_INGEST_RATE_LIMIT = {
