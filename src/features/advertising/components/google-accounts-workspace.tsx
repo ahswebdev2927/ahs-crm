@@ -20,9 +20,11 @@ import type { GoogleConnectionHealthSnapshot } from "../services/google-oauth.se
 import type { ConnectedGoogleAccountsSummary } from "../repositories/google-account.repository";
 import type { GoogleAdvertisingHierarchyDto } from "../repositories/google-sync.repository";
 import type { GoogleSyncStatusDto } from "../services/google-sync.service";
+import type { GoogleWebhookStatusDto } from "../services/google-webhook.service";
 import { GoogleChildAccountsManager } from "./google-child-accounts-manager";
 import { GoogleChildAccountsReadOnlySummary } from "./google-child-accounts-readonly-summary";
 import { GoogleHierarchySyncPanel } from "./google-hierarchy-sync-panel";
+import { GoogleWebhookStatusCard } from "./google-webhook-status-card";
 
 type GoogleWorkspaceTab = "accounts" | "campaigns";
 
@@ -35,6 +37,7 @@ interface GoogleAccountsWorkspaceProps {
   connectedSummary: ConnectedGoogleAccountsSummary;
   initialHierarchy: GoogleAdvertisingHierarchyDto;
   initialSyncStatus: GoogleSyncStatusDto;
+  initialWebhookStatus: GoogleWebhookStatusDto;
   canManage: boolean;
 }
 
@@ -43,6 +46,7 @@ export function GoogleAccountsWorkspace({
   connectedSummary,
   initialHierarchy,
   initialSyncStatus,
+  initialWebhookStatus,
   canManage,
 }: GoogleAccountsWorkspaceProps) {
   const router = useRouter();
@@ -147,7 +151,8 @@ export function GoogleAccountsWorkspace({
           </TabsList>
         </div>
 
-        <TabsContent value="accounts" className="mt-0">
+        <TabsContent value="accounts" className="mt-0 space-y-6">
+          <GoogleWebhookStatusCard initialStatus={initialWebhookStatus} />
           {canManage ? (
             <GoogleChildAccountsManager
               initialConnectionStatus={health.status}
