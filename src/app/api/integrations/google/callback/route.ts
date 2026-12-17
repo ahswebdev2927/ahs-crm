@@ -3,8 +3,7 @@ import { withErrorHandling } from "@/lib/api/withErrorHandling";
 import { createSafeRelativeRedirect } from "@/lib/api/response";
 import { AppError } from "@/lib/errors/AppError";
 import { logger } from "@/lib/logger";
-import { checkPermission } from "@/features/auth/services/authorization.service";
-import { ADVERTISING_PERMISSIONS } from "@/features/advertising/constants";
+import { getSessionUser } from "@/features/auth/services/authorization.service";
 import {
   GOOGLE_OAUTH_CALLBACK_PATH,
   GOOGLE_OAUTH_STATE_COOKIE,
@@ -28,7 +27,9 @@ function buildRedirectWithClearedCookie(targetPath: string): NextResponse {
 }
 
 export const GET = withErrorHandling(async (request: NextRequest) => {
-  const user = await checkPermission(ADVERTISING_PERMISSIONS.MANAGE);
+  // Callback is protected by encrypted HttpOnly state cookie + server-side oauth_states validation.
+  // Normal session_token may be absent on cross-site redirect from Google.
+  const sessionUser = await getSessionUser();
   const encryptedStateCookie = request.cookies.get(GOOGLE_OAUTH_STATE_COOKIE)?.value;
 
   const searchParams = request.nextUrl.searchParams;
@@ -44,7 +45,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     await completeGoogleOAuthCallback({
       rawQuery,
       encryptedStateCookie,
-      currentUserId: user.id,
+      currentUserId: sessionUser?.id,
       ownershipScope: { ownershipType: "ahs", customerId: null },
     });
 
@@ -60,7 +61,7 @@ export const GET = withErrorHandling(async (request: NextRequest) => {
     logger.error(
       {
         event: "GOOGLE_OAUTH_CALLBACK_UNEXPECTED_ERROR",
-        userId: user.id,
+        sessionUserId: sessionUser?.id ?? null,
         errorName: error instanceof Error ? error.name : "UnknownError",
       },
       "Unexpected error during Google OAuth callback"

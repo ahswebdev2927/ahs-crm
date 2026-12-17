@@ -32,6 +32,7 @@ export const GOOGLE_OAUTH_SCOPES = [
   GOOGLE_ADS_REQUIRED_SCOPE,
   "openid",
   "email",
+  "https://www.googleapis.com/auth/userinfo.email",
 ] as const;
 
 export const GOOGLE_HEALTH_RATE_LIMIT = {

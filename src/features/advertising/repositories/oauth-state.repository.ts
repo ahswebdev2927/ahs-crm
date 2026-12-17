@@ -108,3 +108,41 @@ export async function consumeOAuthStateAtomically(
 
   return updated.length === 1;
 }
+
+export interface ConsumedOAuthStateRecord {
+  id: string;
+  userId: string;
+  customerId: string | null;
+}
+
+/**
+ * Atomically consumes an unconsumed, unexpired OAuth state nonce for the given provider
+ * and returns the bound userId and customerId so callbacks can recover the initiating user.
+ */
+export async function consumeOAuthStateRecordAtomically(
+  input: ConsumeOAuthStateInput
+): Promise<ConsumedOAuthStateRecord | null> {
+  const provider = oauthProviderSchema.parse(input.provider);
+  const scope = assertOwnershipScope(input.ownershipScope);
+
+  const [updated] = await db
+    .update(oauthStates)
+    .set({ consumedAt: input.now })
+    .where(
+      and(
+        eq(oauthStates.nonceHash, input.nonceHash),
+        eq(oauthStates.provider, provider),
+        eq(oauthStates.userId, input.userId),
+        buildOAuthStateCustomerWhere(scope),
+        isNull(oauthStates.consumedAt),
+        sql`${oauthStates.expiresAt} > ${input.now}`
+      )
+    )
+    .returning({
+      id: oauthStates.id,
+      userId: oauthStates.userId,
+      customerId: oauthStates.customerId,
+    });
+
+  return updated ?? null;
+}

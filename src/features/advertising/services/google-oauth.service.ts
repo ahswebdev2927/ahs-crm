@@ -2,7 +2,7 @@ import crypto from "crypto";
 import { eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/db";
-import { customers } from "@/db/schema";
+import { customers, users } from "@/db/schema";
 import { AppError } from "@/lib/errors/AppError";
 import { logger } from "@/lib/logger";
 import { recordAuditLog } from "@/features/audit/services/audit.service";
@@ -37,7 +37,7 @@ import {
   type GoogleOwnershipScope,
 } from "../schemas/google-oauth.schema";
 import {
-  consumeOAuthStateAtomically,
+  consumeOAuthStateRecordAtomically,
   createOAuthStateRecord,
   purgeExpiredOAuthStates,
 } from "../repositories/oauth-state.repository";
@@ -243,11 +243,11 @@ export async function validateAndConsumeGoogleOAuthState(
   input: {
     encryptedCookie: string | undefined;
     queryState: string | undefined;
-    currentUserId: string;
+    currentUserId?: string;
     expectedScope: GoogleOwnershipScope;
   },
   deps?: GoogleOAuthDeps
-): Promise<void> {
+): Promise<{ userId: string }> {
   const scope = googleOwnershipScopeSchema.parse(input.expectedScope);
 
   if (!input.encryptedCookie || !input.queryState) {
@@ -286,7 +286,7 @@ export async function validateAndConsumeGoogleOAuthState(
     );
   }
 
-  if (parsedPayload.userId !== input.currentUserId) {
+  if (input.currentUserId && parsedPayload.userId !== input.currentUserId) {
     logger.warn(
       { event: "GOOGLE_OAUTH_USER_MISMATCH", currentUserId: input.currentUserId },
       "Google OAuth callback rejected due to user mismatch"
@@ -318,10 +318,10 @@ export async function validateAndConsumeGoogleOAuthState(
   }
 
   const nonceHash = sha256Hex(input.queryState);
-  const consumed = await consumeOAuthStateAtomically({
+  const consumed = await consumeOAuthStateRecordAtomically({
     provider: "google",
     nonceHash,
-    userId: input.currentUserId,
+    userId: parsedPayload.userId,
     ownershipScope: scope,
     now,
   });
@@ -333,12 +333,32 @@ export async function validateAndConsumeGoogleOAuthState(
       "GOOGLE_STATE_REPLAY"
     );
   }
+
+  const [initiatingUser] = await db
+    .select({ id: users.id, status: users.status })
+    .from(users)
+    .where(eq(users.id, consumed.userId))
+    .limit(1);
+
+  if (!initiatingUser || initiatingUser.status !== "active") {
+    logger.warn(
+      { event: "GOOGLE_OAUTH_INACTIVE_USER", userId: consumed.userId },
+      "Google OAuth callback rejected because initiating user is missing or inactive"
+    );
+    throw new AppError(
+      "Initiating CRM user account is not active.",
+      403,
+      "GOOGLE_OAUTH_USER_INACTIVE"
+    );
+  }
+
+  return { userId: consumed.userId };
 }
 
 /**
  * Handles the complete Google OAuth callback:
  * 1) Checks Google OAuth error params
- * 2) Validates encrypted state cookie & atomically consumes nonce
+ * 2) Validates encrypted state cookie & atomically consumes nonce, recovering initiating userId
  * 3) Exchanges single-use code for access + refresh tokens
  * 4) Verifies token audience & required Google Ads scope via tokeninfo
  * 5) Encrypts tokens with GOOGLE_TOKEN_ENCRYPTION_KEY & upserts scoped connection in DB transaction
@@ -347,7 +367,7 @@ export async function completeGoogleOAuthCallback(
   input: {
     rawQuery: Record<string, string | undefined>;
     encryptedStateCookie: string | undefined;
-    currentUserId: string;
+    currentUserId?: string;
     ownershipScope: GoogleOwnershipScope;
   },
   deps?: GoogleOAuthDeps
@@ -367,7 +387,7 @@ export async function completeGoogleOAuthCallback(
     );
   }
 
-  await validateAndConsumeGoogleOAuthState(
+  const { userId: initiatingUserId } = await validateAndConsumeGoogleOAuthState(
     {
       encryptedCookie: input.encryptedStateCookie,
       queryState: query.state,
@@ -480,11 +500,11 @@ export async function completeGoogleOAuthCallback(
     encryptedRefreshToken,
     tokenExpiresAt,
     metadataJson: JSON.stringify(metadata),
-    connectedById: input.currentUserId,
+    connectedById: initiatingUserId,
   });
 
   await recordAuditLog({
-    userId: input.currentUserId,
+    userId: initiatingUserId,
     action: "advertising:google_connected",
     entityType: "ad_platform_connections",
     entityId: saved.id,

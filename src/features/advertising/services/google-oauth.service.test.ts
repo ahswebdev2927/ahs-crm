@@ -239,6 +239,13 @@ describe("Phase 3.2 — Google OAuth Service, Refresh Lifecycle & Ownership Test
     assert.equal(parsedUrl.searchParams.get("include_granted_scopes"), "true");
     assert.equal(parsedUrl.searchParams.get("response_type"), "code");
     assert.ok(parsedUrl.searchParams.get("scope")?.includes(GOOGLE_ADS_REQUIRED_SCOPE));
+    assert.ok(parsedUrl.searchParams.get("scope")?.includes("openid"));
+    assert.ok(parsedUrl.searchParams.get("scope")?.includes("email"));
+    assert.ok(
+      parsedUrl.searchParams
+        .get("scope")
+        ?.includes("https://www.googleapis.com/auth/userinfo.email")
+    );
 
     const state = parsedUrl.searchParams.get("state");
     assert.ok(state && state.length === 64);
@@ -653,5 +660,70 @@ describe("Phase 3.2 — Google OAuth Service, Refresh Lifecycle & Ownership Test
 
     // Client connection remains connected when AHS disconnects
     assert.equal((await findGoogleConnection(clientScope1))?.status, "connected");
+  });
+
+  it("recovers initiating user from validated OAuth state when currentUserId is omitted and rejects inactive users", async () => {
+    const nowFn = () => 1_700_100_000_000;
+    const { authUrl, encryptedStateCookie } = await createGoogleAuthSession(
+      TEST_USER_A,
+      { ownershipType: "ahs", customerId: null },
+      { nowFn }
+    );
+    const state = new URL(authUrl).searchParams.get("state")!;
+
+    globalThis.fetch = mockGoogleFetch({
+      accessToken: "ya29.recovered_access",
+      refreshToken: "1//0g_recovered_refresh",
+      email: "recovered@ahs.example",
+    });
+
+    const saved = await completeGoogleOAuthCallback(
+      {
+        rawQuery: { code: "code-recovered", state },
+        encryptedStateCookie,
+        currentUserId: undefined,
+        ownershipScope: { ownershipType: "ahs", customerId: null },
+      },
+      { nowFn }
+    );
+
+    assert.equal(saved.connectedById, TEST_USER_A);
+    assert.equal(decryptSecretWithKey(saved.accessToken!, TEST_GOOGLE_KEY), "ya29.recovered_access");
+    assert.equal(
+      decryptSecretWithKey(saved.refreshToken!, TEST_GOOGLE_KEY),
+      "1//0g_recovered_refresh"
+    );
+
+    // Inactive user rejection
+    await db
+      .update(users)
+      .set({ status: "inactive" })
+      .where(eq(users.id, TEST_USER_B));
+
+    const inactiveSession = await createGoogleAuthSession(
+      TEST_USER_B,
+      { ownershipType: "ahs", customerId: null },
+      { nowFn }
+    );
+    const inactiveState = new URL(inactiveSession.authUrl).searchParams.get("state")!;
+
+    await assert.rejects(
+      () =>
+        validateAndConsumeGoogleOAuthState(
+          {
+            encryptedCookie: inactiveSession.encryptedStateCookie,
+            queryState: inactiveState,
+            currentUserId: undefined,
+            expectedScope: { ownershipType: "ahs", customerId: null },
+          },
+          { nowFn }
+        ),
+      /not active/i
+    );
+
+    await db
+      .update(users)
+      .set({ status: "active" })
+      .where(eq(users.id, TEST_USER_B));
   });
 });
