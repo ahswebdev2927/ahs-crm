@@ -1,5 +1,7 @@
 import { z } from "zod";
 import {
+  GOOGLE_LEAD_PROCESSING_BATCH_LIMIT,
+  GOOGLE_LEAD_PROCESSING_MAX_BATCH_LIMIT,
   GOOGLE_LEAD_RETRIEVAL_BATCH_LIMIT,
   GOOGLE_LEAD_RETRIEVAL_MAX_BATCH_LIMIT,
 } from "../constants/google.constants";
@@ -304,4 +306,33 @@ export const googleLeadProcessingJobMetadataSchema = z
 
 export type GoogleLeadProcessingJobMetadata = z.infer<
   typeof googleLeadProcessingJobMetadataSchema
+>;
+
+/**
+ * Request body for `POST /api/integrations/google/leads/process`.
+ */
+export const googleLeadProcessRequestSchema = z
+  .object({
+    mode: z.enum(["process_pending", "process_single"]).default("process_pending"),
+    incomingLeadId: z.string().trim().min(1).optional(),
+    allowRetryStatuses: z.boolean().default(true),
+    limit: z.coerce
+      .number()
+      .int()
+      .positive()
+      .max(GOOGLE_LEAD_PROCESSING_MAX_BATCH_LIMIT)
+      .default(GOOGLE_LEAD_PROCESSING_BATCH_LIMIT),
+  })
+  .superRefine((data, ctx) => {
+    if (data.mode === "process_single" && !data.incomingLeadId) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["incomingLeadId"],
+        message: "incomingLeadId is required when mode is 'process_single'.",
+      });
+    }
+  });
+
+export type GoogleLeadProcessRequest = z.infer<
+  typeof googleLeadProcessRequestSchema
 >;

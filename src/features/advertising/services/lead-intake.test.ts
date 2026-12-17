@@ -90,4 +90,57 @@ describe("Phase 0.8 - Shared Lead Intake Integration Tests", () => {
     assert.equal(incomingRecord.status, "duplicate_detected");
     assert.equal(incomingRecord.duplicateOfLeadId, createdCrmLeadId);
   });
+
+  it("should format Google customQuestions and gclId into CRM lead notes", async () => {
+    const uniqueSuffix = `${Date.now()}_${Math.floor(Math.random() * 10000)}`;
+    const googlePhone = `97${Math.floor(10000000 + Math.random() * 90000000)}`;
+    const googleEmail = `google.intake.${uniqueSuffix}@example.in`;
+
+    const rawGooglePayload = {
+      full_name: "Ananya Deshmukh",
+      phone_number: `+91 ${googlePhone}`,
+      email_address: googleEmail,
+      campaign_name: "Google Search Solar 2026",
+      id: `google_intake_test_${uniqueSuffix}`,
+      gclId: "EAIaIQobChMI_google_test_123",
+      customQuestions: [
+        { question: "Property Type", answer: "Industrial Warehouse" },
+        { question: "Monthly Electricity Bill", answer: "₹1,50,000+" },
+        { question: "Empty Answer", answer: "   " },
+      ],
+    };
+
+    const result = await ingestLead(rawGooglePayload, {
+      platform: "google",
+      rawPayload: rawGooglePayload,
+    });
+
+    assert.equal(result.status, "processed");
+    assert.ok(result.crmLeadId, "Must return created CRM lead ID");
+
+    const crmLead = await db
+      .select()
+      .from(leads)
+      .where(eq(leads.id, result.crmLeadId))
+      .get();
+
+    assert.ok(crmLead, "Google CRM lead must exist");
+    assert.ok(crmLead.notes?.includes("Form Responses:"), "Notes must include Form Responses");
+    assert.ok(
+      crmLead.notes?.includes("- Property Type: Industrial Warehouse"),
+      "Notes must include custom question answer"
+    );
+    assert.ok(
+      crmLead.notes?.includes("- Monthly Electricity Bill: ₹1,50,000+"),
+      "Notes must include second custom question answer"
+    );
+    assert.ok(
+      !crmLead.notes?.includes("Empty Answer"),
+      "Notes must omit empty custom question answers"
+    );
+    assert.ok(
+      crmLead.notes?.includes("Google Click ID (GCLID): EAIaIQobChMI_google_test_123"),
+      "Notes must include GCLID"
+    );
+  });
 });

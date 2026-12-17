@@ -124,8 +124,34 @@ function formatLeadNotesWithCustomFields(normalizedLead: NormalizedLead): string
       }
     }
 
+    const customQuestions = Array.isArray(
+      (customFields as { customQuestions?: unknown }).customQuestions
+    )
+      ? ((
+          customFields as {
+            customQuestions: Array<{ question?: string; answer?: string }>;
+          }
+        ).customQuestions)
+      : null;
+
+    if (customQuestions) {
+      for (const item of customQuestions) {
+        const question =
+          typeof item?.question === "string" ? item.question.trim() : "";
+        const answer = typeof item?.answer === "string" ? item.answer.trim() : "";
+        if (question && answer) {
+          fieldLines.push(`- ${question}: ${answer}`);
+        }
+      }
+    }
+
     if (fieldLines.length > 0) {
       parts.push(`Form Responses:\n${fieldLines.join("\n")}`);
+    }
+
+    const rawGclId = (customFields as { gclId?: unknown }).gclId;
+    if (typeof rawGclId === "string" && rawGclId.trim() !== "") {
+      parts.push(`Google Click ID (GCLID): ${rawGclId.trim()}`);
     }
   }
 

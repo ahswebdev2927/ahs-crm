@@ -106,6 +106,16 @@ export const GOOGLE_LEAD_RETRIEVAL_RATE_LIMIT = {
 } as const;
 
 export const GOOGLE_LEAD_PROCESSING_JOB_TYPE = "google_lead_processing";
+export const GOOGLE_LEAD_PROCESSING_LEASE_TTL_MS = 2 * 60_000;
+export const GOOGLE_LEAD_PROCESSING_BATCH_LIMIT = 20;
+export const GOOGLE_LEAD_PROCESSING_MAX_BATCH_LIMIT = 50;
+export const GOOGLE_LEAD_PROCESSING_MAX_RETRIES = 5;
+
+export const GOOGLE_LEAD_PROCESSING_RATE_LIMIT = {
+  KEY: "google_lead_processing",
+  LIMIT: 30,
+  WINDOW_MS: 60_000,
+} as const;
 
 export const GOOGLE_ADS_LEAD_FORM_SUBMISSION_FIELDS_SELECT =
   "SELECT lead_form_submission_data.id, lead_form_submission_data.resource_name, lead_form_submission_data.asset, lead_form_submission_data.campaign, lead_form_submission_data.ad_group, lead_form_submission_data.ad_group_ad, lead_form_submission_data.gclid, lead_form_submission_data.submission_date_time, lead_form_submission_data.lead_form_submission_fields, lead_form_submission_data.custom_lead_form_submission_fields FROM lead_form_submission_data";

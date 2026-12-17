@@ -5,6 +5,7 @@ import {
   googleLeadFormSubmissionRowSchema,
   googleLeadIdSchema,
   googleLeadProcessingJobMetadataSchema,
+  googleLeadProcessRequestSchema,
   googleLeadRetrievalJobMetadataSchema,
   googleLeadRetrieveRequestSchema,
 } from "./google-lead.schema";
@@ -151,6 +152,44 @@ describe("google-lead.schema", () => {
 
       assert.equal(
         googleIncomingLeadsQuerySchema.safeParse({ status: "invalid" }).success,
+        false
+      );
+    });
+  });
+
+  describe("googleLeadProcessRequestSchema", () => {
+    it("defaults mode to process_pending, allowRetryStatuses to true, and limit to 20", () => {
+      const parsed = googleLeadProcessRequestSchema.parse({});
+      assert.deepEqual(parsed, {
+        mode: "process_pending",
+        allowRetryStatuses: true,
+        limit: 20,
+      });
+    });
+
+    it("requires incomingLeadId when mode is process_single", () => {
+      const missingId = googleLeadProcessRequestSchema.safeParse({
+        mode: "process_single",
+      });
+      assert.equal(missingId.success, false);
+
+      const valid = googleLeadProcessRequestSchema.parse({
+        mode: "process_single",
+        incomingLeadId: "inc-123",
+        allowRetryStatuses: false,
+      });
+      assert.equal(valid.mode, "process_single");
+      assert.equal(valid.incomingLeadId, "inc-123");
+      assert.equal(valid.allowRetryStatuses, false);
+    });
+
+    it("rejects out-of-bounds limit values", () => {
+      assert.equal(
+        googleLeadProcessRequestSchema.safeParse({ limit: 0 }).success,
+        false
+      );
+      assert.equal(
+        googleLeadProcessRequestSchema.safeParse({ limit: 51 }).success,
         false
       );
     });
