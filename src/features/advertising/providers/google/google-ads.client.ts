@@ -17,6 +17,7 @@ import {
   GOOGLE_ADS_LEAD_FORM_ASSETS_GAQL,
   GOOGLE_ADS_LEAD_FORM_SUBMISSION_FIELDS_SELECT,
   GOOGLE_API_TIMEOUT_MS,
+  GOOGLE_RECONCILIATION_MAX_PAGES_PER_ACCOUNT,
   GOOGLE_SYNC_MAX_PAGES,
   GOOGLE_SYNC_PAGE_SIZE,
 } from "../../constants/google.constants";
@@ -726,4 +727,52 @@ export async function fetchGoogleLeadFormSubmissionById(
   );
 
   return res.items[0] ?? null;
+}
+
+function formatGoogleGaqlDateTime(ms: number): string {
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) {
+    throw new GoogleAdsApiError(
+      "Invalid timestamp for Google Ads GAQL date filter.",
+      400,
+      "GOOGLE_ADS_INVALID_DATE_FILTER"
+    );
+  }
+  const iso = date.toISOString(); // YYYY-MM-DDTHH:MM:SS.sssZ
+  return `${iso.slice(0, 10)} ${iso.slice(11, 19)}`;
+}
+
+/**
+ * Queries `lead_form_submission_data` for a child account within a [sinceMs, untilMs] window
+ * for periodic reconciliation and missed-webhook backfill.
+ */
+export async function fetchGoogleLeadFormSubmissionsByDateRange(
+  input: GoogleAdsChildQueryInput & {
+    sinceMs: number;
+    untilMs: number;
+  },
+  fetchFn: FetchLike = globalThis.fetch
+): Promise<GoogleAdsPaginatedResult<NormalizedGoogleLeadSubmission>> {
+  const sinceStr = formatGoogleGaqlDateTime(input.sinceMs);
+  const untilStr = formatGoogleGaqlDateTime(input.untilMs);
+  if (input.sinceMs > input.untilMs) {
+    throw new GoogleAdsApiError(
+      "sinceMs must be less than or equal to untilMs for Google lead submission backfill.",
+      400,
+      "GOOGLE_ADS_INVALID_DATE_FILTER"
+    );
+  }
+
+  const query = `${GOOGLE_ADS_LEAD_FORM_SUBMISSION_FIELDS_SELECT} WHERE lead_form_submission_data.submission_date_time >= '${sinceStr}' AND lead_form_submission_data.submission_date_time <= '${untilStr}' ORDER BY lead_form_submission_data.submission_date_time ASC`;
+
+  return runChildGaqlQuery(
+    {
+      ...input,
+      maxPages: input.maxPages ?? GOOGLE_RECONCILIATION_MAX_PAGES_PER_ACCOUNT,
+    },
+    query,
+    "fetch_google_lead_form_submissions_by_date_range",
+    googleLeadFormSubmissionRowSchema,
+    fetchFn
+  );
 }

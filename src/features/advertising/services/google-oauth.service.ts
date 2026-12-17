@@ -48,6 +48,14 @@ import {
   updateGoogleRefreshedTokens,
   upsertGoogleConnection,
 } from "../repositories/google-connection.repository";
+import {
+  getGoogleRecoveryHealthMetrics,
+  type GoogleRecoveryHealthMetrics,
+} from "../repositories/google-recovery.repository";
+import type {
+  GoogleErrorCategory,
+  GoogleErrorOrigin,
+} from "../utils/google-error-classifier";
 
 export interface GoogleOAuthDeps {
   fetchFn?: FetchLike;
@@ -57,6 +65,7 @@ export interface GoogleOAuthDeps {
 export type GoogleHealthState =
   | "healthy"
   | "expiring_soon"
+  | "rate_limited"
   | "expired"
   | "error"
   | "disconnected";
@@ -78,6 +87,16 @@ export interface GoogleConnectionHealthSnapshot {
   lastHealthCheckAt: number | null;
   errorMessage: string | null;
   updatedAt: Date | null;
+  errorOrigin: GoogleErrorOrigin | null;
+  errorCategory: GoogleErrorCategory | null;
+  requiresReauthorization: boolean;
+  rateLimitResetAt: Date | null;
+  accounts: GoogleRecoveryHealthMetrics["accounts"];
+  webhook: GoogleRecoveryHealthMetrics["webhook"];
+  sync: GoogleRecoveryHealthMetrics["sync"];
+  leads: GoogleRecoveryHealthMetrics["leads"];
+  jobs: GoogleRecoveryHealthMetrics["jobs"];
+  recentLogs: GoogleRecoveryHealthMetrics["recentLogs"];
 }
 
 function sha256Hex(value: string): string {
@@ -691,7 +710,10 @@ export async function getGoogleConnectionHealth(
   deps?: GoogleOAuthDeps
 ): Promise<GoogleConnectionHealthSnapshot> {
   const scope = googleOwnershipScopeSchema.parse(ownershipScope);
-  const connection = await findGoogleConnection(scope);
+  const [connection, recoveryMetrics] = await Promise.all([
+    findGoogleConnection(scope),
+    getGoogleRecoveryHealthMetrics(scope),
+  ]);
   const now = deps?.nowFn ? deps.nowFn() : Date.now();
 
   if (!connection) {
@@ -712,6 +734,7 @@ export async function getGoogleConnectionHealth(
       lastHealthCheckAt: null,
       errorMessage: null,
       updatedAt: null,
+      ...recoveryMetrics,
     };
   }
 
@@ -728,6 +751,8 @@ export async function getGoogleConnectionHealth(
     healthState = "expired";
   } else if (connection.status === "error") {
     healthState = "error";
+  } else if (recoveryMetrics.rateLimitResetAt && recoveryMetrics.rateLimitResetAt.getTime() > now) {
+    healthState = "rate_limited";
   } else if (expiresAtMs !== null && expiresAtMs <= now) {
     healthState = hasRefreshToken ? "expiring_soon" : "expired";
   } else if (expiresAtMs !== null && expiresAtMs <= now + GOOGLE_TOKEN_REFRESH_BUFFER_MS) {
@@ -753,6 +778,7 @@ export async function getGoogleConnectionHealth(
     lastHealthCheckAt: meta?.lastHealthCheckAt ?? null,
     errorMessage: connection.errorMessage,
     updatedAt: connection.updatedAt,
+    ...recoveryMetrics,
   };
 }
 

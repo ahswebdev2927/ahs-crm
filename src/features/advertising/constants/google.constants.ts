@@ -127,3 +127,41 @@ export const GOOGLE_WEBHOOK_INGEST_RATE_LIMIT = {
   LIMIT: 300,
   WINDOW_MS: 60_000,
 } as const;
+
+export const GOOGLE_RECONCILIATION_JOB_TYPE = "google_reconciliation";
+export const GOOGLE_RECONCILIATION_LEASE_TTL_MS = 10 * 60_000;
+export const GOOGLE_RECONCILIATION_DEFAULT_INTERVAL_MINUTES = 15;
+export const GOOGLE_RECONCILIATION_DEFAULT_LOOKBACK_HOURS = 24;
+export const GOOGLE_RECONCILIATION_OVERLAP_MS = 5 * 60_000;
+export const GOOGLE_RECONCILIATION_MAX_ACCOUNTS_PER_RUN = 50;
+export const GOOGLE_RECONCILIATION_MAX_PAGES_PER_ACCOUNT = 10;
+
+export const GOOGLE_RECONCILE_RATE_LIMIT = {
+  KEY: "google_reconcile",
+  LIMIT: 10,
+  WINDOW_MS: 60_000,
+} as const;
+
+export const GOOGLE_JOB_RETRY_RATE_LIMIT = {
+  KEY: "google_job_retry",
+  LIMIT: 20,
+  WINDOW_MS: 60_000,
+} as const;
+
+export function getGoogleReconciliationIntervalMinutes(): number {
+  const raw = process.env.GOOGLE_RECONCILIATION_INTERVAL_MINUTES;
+  const parsed = raw ? Number(raw) : NaN;
+  if (!Number.isFinite(parsed) || parsed < 5 || parsed > 1440) {
+    return GOOGLE_RECONCILIATION_DEFAULT_INTERVAL_MINUTES;
+  }
+  return Math.floor(parsed);
+}
+
+export function getGoogleReconciliationLookbackHours(): number {
+  const raw = process.env.GOOGLE_RECONCILIATION_LOOKBACK_HOURS;
+  const parsed = raw ? Number(raw) : NaN;
+  if (!Number.isFinite(parsed) || parsed < 1 || parsed > 168) {
+    return GOOGLE_RECONCILIATION_DEFAULT_LOOKBACK_HOURS;
+  }
+  return Math.floor(parsed);
+}
