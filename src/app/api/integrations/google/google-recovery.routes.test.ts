@@ -6,8 +6,10 @@ import { ADVERTISING_PERMISSIONS } from "@/features/advertising/constants";
 import { assertUserPermission } from "@/features/auth/services/authorization.service";
 import type { AuthenticatedUserPayload } from "@/features/auth/services/auth.service";
 import { GET as cronGet } from "@/app/api/cron/google-reconciliation/route";
+import { GET as healthGet } from "./health/route";
 import { POST as reconcilePost } from "./reconcile/route";
 import { POST as retryPost } from "./jobs/retry/route";
+import { getGoogleConnectionHealth } from "@/features/advertising/services/google-oauth.service";
 
 function makeMockUser(
   roleCode: string,
@@ -71,5 +73,38 @@ describe("Google Recovery & Reconciliation API Routes", () => {
     assert.doesNotThrow(() =>
       assertUserPermission(superAdmin, ADVERTISING_PERMISSIONS.MANAGE)
     );
+  });
+
+  it("rejects unauthenticated GET /api/integrations/google/health with 401 and enforces advertising:view", async () => {
+    const req = new NextRequest(
+      "http://localhost:3000/api/integrations/google/health?ownershipType=ahs",
+      { method: "GET" }
+    );
+    const res = await healthGet(req, { params: Promise.resolve({}) });
+    assert.equal(res.status, 401);
+
+    const salesManager = makeMockUser("sales_manager", [
+      ADVERTISING_PERMISSIONS.VIEW,
+    ]);
+    const insideSales = makeMockUser("inside_sales", []);
+
+    assert.doesNotThrow(() =>
+      assertUserPermission(salesManager, ADVERTISING_PERMISSIONS.VIEW)
+    );
+    assert.throws(
+      () => assertUserPermission(insideSales, ADVERTISING_PERMISSIONS.VIEW),
+      (err: unknown) => err instanceof AppError && err.statusCode === 403
+    );
+  });
+
+  it("includes activity arrays in getGoogleConnectionHealth snapshot", async () => {
+    const snapshot = await getGoogleConnectionHealth({
+      ownershipType: "ahs",
+      customerId: null,
+    });
+    assert.ok(snapshot.activity);
+    assert.ok(Array.isArray(snapshot.activity.metadataSyncRuns));
+    assert.ok(Array.isArray(snapshot.activity.reconciliationRuns));
+    assert.ok(Array.isArray(snapshot.activity.webhookEvents));
   });
 });

@@ -97,6 +97,7 @@ export interface GoogleConnectionHealthSnapshot {
   leads: GoogleRecoveryHealthMetrics["leads"];
   jobs: GoogleRecoveryHealthMetrics["jobs"];
   recentLogs: GoogleRecoveryHealthMetrics["recentLogs"];
+  activity: GoogleRecoveryHealthMetrics["activity"];
 }
 
 function sha256Hex(value: string): string {
