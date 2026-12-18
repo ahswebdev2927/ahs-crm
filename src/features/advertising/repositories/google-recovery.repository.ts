@@ -154,6 +154,34 @@ export interface GoogleRecoveryHealthMetrics {
     message: string;
     createdAt: Date;
   }>;
+  activity: {
+    metadataSyncRuns: Array<{
+      id: string;
+      status: string;
+      retryCount: number;
+      errorMessage: string | null;
+      startedAt: Date | null;
+      completedAt: Date | null;
+      createdAt: Date;
+    }>;
+    reconciliationRuns: Array<{
+      id: string;
+      status: string;
+      retryCount: number;
+      errorMessage: string | null;
+      startedAt: Date | null;
+      completedAt: Date | null;
+      createdAt: Date;
+    }>;
+    webhookEvents: Array<{
+      id: string;
+      eventId: string | null;
+      externalLeadId: string | null;
+      status: string;
+      errorMessage: string | null;
+      createdAt: Date;
+    }>;
+  };
 }
 
 export async function acquireGoogleReconciliationJobLock(input: {
@@ -879,6 +907,11 @@ export async function getGoogleRecoveryHealthMetrics(
       recentFailed: [],
     },
     recentLogs: [],
+    activity: {
+      metadataSyncRuns: [],
+      reconciliationRuns: [],
+      webhookEvents: [],
+    },
   };
 
   const connConditions =
@@ -1167,21 +1200,85 @@ export async function getGoogleRecoveryHealthMetrics(
     };
   });
 
-  // Recent sync logs
-  const recentLogRows = await db
-    .select({
-      id: adSyncLogs.id,
-      jobId: adSyncLogs.syncJobId,
-      jobType: adSyncJobs.jobType,
-      level: adSyncLogs.level,
-      message: adSyncLogs.message,
-      createdAt: adSyncLogs.createdAt,
-    })
-    .from(adSyncLogs)
-    .innerJoin(adSyncJobs, eq(adSyncLogs.syncJobId, adSyncJobs.id))
-    .where(and(eq(adSyncJobs.platform, "google"), jobConnectionFilter))
-    .orderBy(desc(adSyncLogs.createdAt))
-    .limit(20);
+  // Recent sync logs & activity history
+  const [recentLogRows, metadataSyncRunsResult, reconciliationRunsResult, webhookEventsResult] =
+    await Promise.all([
+      db
+        .select({
+          id: adSyncLogs.id,
+          jobId: adSyncLogs.syncJobId,
+          jobType: adSyncJobs.jobType,
+          level: adSyncLogs.level,
+          message: adSyncLogs.message,
+          createdAt: adSyncLogs.createdAt,
+        })
+        .from(adSyncLogs)
+        .innerJoin(adSyncJobs, eq(adSyncLogs.syncJobId, adSyncJobs.id))
+        .where(and(eq(adSyncJobs.platform, "google"), jobConnectionFilter))
+        .orderBy(desc(adSyncLogs.createdAt))
+        .limit(20),
+      db
+        .select({
+          id: adSyncJobs.id,
+          status: adSyncJobs.status,
+          retryCount: adSyncJobs.retryCount,
+          errorMessage: adSyncJobs.errorMessage,
+          startedAt: adSyncJobs.startedAt,
+          completedAt: adSyncJobs.completedAt,
+          createdAt: adSyncJobs.createdAt,
+        })
+        .from(adSyncJobs)
+        .where(
+          and(
+            eq(adSyncJobs.platform, "google"),
+            eq(adSyncJobs.jobType, GOOGLE_SYNC_JOB_TYPE),
+            jobConnectionFilter
+          )
+        )
+        .orderBy(desc(adSyncJobs.createdAt))
+        .limit(15),
+      db
+        .select({
+          id: adSyncJobs.id,
+          status: adSyncJobs.status,
+          retryCount: adSyncJobs.retryCount,
+          errorMessage: adSyncJobs.errorMessage,
+          startedAt: adSyncJobs.startedAt,
+          completedAt: adSyncJobs.completedAt,
+          createdAt: adSyncJobs.createdAt,
+        })
+        .from(adSyncJobs)
+        .where(
+          and(
+            eq(adSyncJobs.platform, "google"),
+            eq(adSyncJobs.jobType, GOOGLE_RECONCILIATION_JOB_TYPE),
+            jobConnectionFilter
+          )
+        )
+        .orderBy(desc(adSyncJobs.createdAt))
+        .limit(15),
+      db
+        .select({
+          id: adWebhookEvents.id,
+          eventId: adWebhookEvents.eventId,
+          externalLeadId: adWebhookEvents.externalLeadId,
+          status: adWebhookEvents.status,
+          errorMessage: adWebhookEvents.errorMessage,
+          createdAt: adWebhookEvents.createdAt,
+        })
+        .from(adWebhookEvents)
+        .where(
+          and(
+            eq(adWebhookEvents.platform, "google"),
+            or(
+              eq(adWebhookEvents.connectionId, conn.id),
+              isNull(adWebhookEvents.connectionId)
+            )
+          )
+        )
+        .orderBy(desc(adWebhookEvents.createdAt))
+        .limit(15),
+    ]);
 
   return {
     errorOrigin,
@@ -1214,5 +1311,10 @@ export async function getGoogleRecoveryHealthMetrics(
       recentFailed,
     },
     recentLogs: recentLogRows,
+    activity: {
+      metadataSyncRuns: metadataSyncRunsResult,
+      reconciliationRuns: reconciliationRunsResult,
+      webhookEvents: webhookEventsResult,
+    },
   };
 }
