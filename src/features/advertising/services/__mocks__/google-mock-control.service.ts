@@ -220,7 +220,18 @@ export async function resetMockGoogleEnvironment(): Promise<{
           inArray(adSyncJobs.jobType, ["google_metadata_sync", "google_reconciliation"])
         )
       );
-    const googleSyncJobIds = googleSyncJobs.map((j) => j.id);
+    const mockLeadJobs = await db
+      .select({ id: adSyncJobs.id })
+      .from(adSyncJobs)
+      .where(
+        and(
+          eq(adSyncJobs.platform, "google"),
+          like(adSyncJobs.metadata, "%glead_mock_%")
+        )
+      );
+    const googleSyncJobIds = Array.from(
+      new Set([...googleSyncJobs.map((j) => j.id), ...mockLeadJobs.map((j) => j.id)])
+    );
     if (googleSyncJobIds.length > 0) {
       await db.delete(adSyncLogs).where(inArray(adSyncLogs.syncJobId, googleSyncJobIds));
       await db.delete(adSyncJobs).where(inArray(adSyncJobs.id, googleSyncJobIds));

@@ -9,7 +9,7 @@
     "lint": "eslint",
     "type-check": "tsc --noEmit",
     "test": "tsx --test --test-concurrency=1 src/**/*.test.ts",
-    "test:ads-mock": "tsx --test --test-concurrency=1 src/features/advertising/services/meta-mock-e2e.test.ts src/features/advertising/services/meta-mock-recovery.test.ts",
+    "test:ads-mock": "tsx --test --test-concurrency=1 src/features/advertising/services/meta-mock-e2e.test.ts src/features/advertising/services/meta-mock-recovery.test.ts src/features/advertising/services/google-mock-e2e.test.ts src/features/advertising/services/google-mock-recovery.test.ts",
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx src/db/migrate.ts",
     "db:migrate:turso": "tsx scripts/migrate-turso.ts",

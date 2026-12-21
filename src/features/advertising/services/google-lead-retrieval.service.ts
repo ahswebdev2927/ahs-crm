@@ -168,7 +168,10 @@ export async function retrieveAndNormalizeGoogleLead(
   });
 
   if (target) {
-    if (target.connectionStatus !== "connected" || target.accountStatus !== "active") {
+    if (
+      target.connectionStatus !== "connected" ||
+      !["active", "connected"].includes(target.accountStatus)
+    ) {
       throw new AppError(
         "Google Ads account or connection is not active for lead retrieval.",
         409,
