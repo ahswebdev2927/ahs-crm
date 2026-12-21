@@ -13,7 +13,6 @@ export const GOOGLE_OAUTH_REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 
 export const GOOGLE_ADS_API_BASE_URL = "https://googleads.googleapis.com";
 export const GOOGLE_ADS_DEFAULT_API_VERSION = "v26";
-export const GOOGLE_ADS_DISCOVERY_PAGE_SIZE = 1000;
 export const GOOGLE_ADS_DISCOVERY_MAX_PAGES = 10;
 export const GOOGLE_ADS_MAX_SELECTED_ACCOUNTS = 100;
 export const GOOGLE_ADS_PROBE_CONCURRENCY = 5;
@@ -67,7 +66,6 @@ export const GOOGLE_VERIFY_ACCOUNTS_RATE_LIMIT = {
 
 export const GOOGLE_SYNC_JOB_TYPE = "google_metadata_sync";
 export const GOOGLE_SYNC_LEASE_TTL_MS = 5 * 60_000;
-export const GOOGLE_SYNC_PAGE_SIZE = 1000;
 export const GOOGLE_SYNC_MAX_PAGES = 20;
 
 export const GOOGLE_SYNC_RATE_LIMIT = {

@@ -13,13 +13,11 @@ import {
   GOOGLE_ADS_CUSTOMER_PROBE_GAQL,
   GOOGLE_ADS_DEFAULT_API_VERSION,
   GOOGLE_ADS_DISCOVERY_MAX_PAGES,
-  GOOGLE_ADS_DISCOVERY_PAGE_SIZE,
   GOOGLE_ADS_LEAD_FORM_ASSETS_GAQL,
   GOOGLE_ADS_LEAD_FORM_SUBMISSION_FIELDS_SELECT,
   GOOGLE_API_TIMEOUT_MS,
   GOOGLE_RECONCILIATION_MAX_PAGES_PER_ACCOUNT,
   GOOGLE_SYNC_MAX_PAGES,
-  GOOGLE_SYNC_PAGE_SIZE,
 } from "../../constants/google.constants";
 import {
   googleAdsErrorResponseSchema,
@@ -412,7 +410,6 @@ export interface SearchGoogleAdsGaqlInput extends GoogleAdsClientAuthContext {
   loginCustomerId: string;
   query: string;
   operation: string;
-  pageSize?: number;
   maxPages?: number;
 }
 
@@ -436,7 +433,6 @@ export async function searchGoogleAdsGaqlPaginated<T>(
     );
   }
 
-  const pageSize = input.pageSize ?? GOOGLE_ADS_DISCOVERY_PAGE_SIZE;
   const maxPages = input.maxPages ?? GOOGLE_ADS_DISCOVERY_MAX_PAGES;
   const url = `${GOOGLE_ADS_API_BASE_URL}/${version}/customers/${normalizedTargetId}/googleAds:search`;
 
@@ -448,7 +444,6 @@ export async function searchGoogleAdsGaqlPaginated<T>(
   for (let pageIndex = 0; pageIndex < maxPages; pageIndex++) {
     const bodyPayload: Record<string, unknown> = {
       query: input.query,
-      pageSize,
     };
     if (pageToken) {
       bodyPayload.pageToken = pageToken;
@@ -544,7 +539,6 @@ export async function probeGoogleChildCustomer(
       loginCustomerId: input.mccCustomerId,
       query: GOOGLE_ADS_CUSTOMER_PROBE_GAQL,
       operation: "probe_child_customer",
-      pageSize: 1,
       maxPages: 1,
     },
     googleCustomerProbeRowSchema,
@@ -566,7 +560,6 @@ export async function probeGoogleChildCustomer(
 export interface GoogleAdsChildQueryInput extends GoogleAdsClientAuthContext {
   mccCustomerId: string;
   childCustomerId: string;
-  pageSize?: number;
   maxPages?: number;
 }
 
@@ -592,7 +585,6 @@ function runChildGaqlQuery<T>(
       loginCustomerId: input.mccCustomerId,
       query,
       operation,
-      pageSize: input.pageSize ?? GOOGLE_SYNC_PAGE_SIZE,
       maxPages: input.maxPages ?? GOOGLE_SYNC_MAX_PAGES,
     },
     rowSchema,
@@ -717,7 +709,6 @@ export async function fetchGoogleLeadFormSubmissionById(
   const res = await runChildGaqlQuery(
     {
       ...input,
-      pageSize: 1,
       maxPages: 1,
     },
     query,

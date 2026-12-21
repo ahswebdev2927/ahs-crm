@@ -216,19 +216,15 @@ describe("Phase 3.3 — Google Ads REST v26 Client", () => {
     const capturedRequests: Array<{
       url: string;
       headers: Record<string, string>;
-      body: { query?: string; pageToken?: string; pageSize?: number };
+      body: Record<string, unknown>;
     }> = [];
 
     const mockFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input);
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      const body = JSON.parse(String(init?.body ?? "{}")) as {
-        query?: string;
-        pageToken?: string;
-        pageSize?: number;
-      };
+      const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
       capturedRequests.push({ url, headers, body });
-      const q = body.query ?? "";
+      const q = typeof body.query === "string" ? body.query : "";
 
       if (q.includes("FROM campaign ")) {
         if (!body.pageToken) {
@@ -409,6 +405,7 @@ describe("Phase 3.3 — Google Ads REST v26 Client", () => {
       );
       assert.equal(req.headers["login-customer-id"], "1234567890");
       assert.equal(req.headers["developer-token"], undefined);
+      assert.equal("pageSize" in req.body, false);
     }
 
     // Truncated when maxPages exhausted

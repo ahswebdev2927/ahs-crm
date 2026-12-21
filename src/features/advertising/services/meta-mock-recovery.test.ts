@@ -246,10 +246,16 @@ describe("Phase 2.10 — Meta Mock Failure, Recovery & Resilience", { concurrenc
       .where(eq(adLeadForms.externalFormId, "form_ahs_mock_03"));
     assert.ok(form3);
 
+    // Compute lookback relative to the 2026-12-09 fixture timestamps so the test remains deterministic over time
+    const fixtureLookbackHours = Math.max(
+      72,
+      Math.ceil((Date.now() - Date.parse("2026-12-09T00:00:00Z")) / 3600_000) + 24
+    );
+
     const rec1 = await runMetaReconciliation({
       connectionId: seeded.connectionId,
       formId: form3.id,
-      lookbackHours: 72,
+      lookbackHours: fixtureLookbackHours,
       source: "manual",
     });
     assert.ok(rec1.formBackfill.leadsFetched >= 1);
@@ -260,7 +266,7 @@ describe("Phase 2.10 — Meta Mock Failure, Recovery & Resilience", { concurrenc
     const rec2 = await runMetaReconciliation({
       connectionId: seeded.connectionId,
       formId: form3.id,
-      lookbackHours: 72,
+      lookbackHours: fixtureLookbackHours,
       source: "manual",
     });
     assert.equal(rec2.formBackfill.leadsFetched, rec1.formBackfill.leadsFetched);
