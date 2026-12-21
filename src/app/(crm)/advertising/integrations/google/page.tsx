@@ -9,6 +9,7 @@ import {
 import { getGoogleWebhookStatus } from "@/features/advertising/services/google-webhook.service";
 import { GoogleAccountsWorkspace } from "@/features/advertising/components/google-accounts-workspace";
 import { getSessionUser } from "@/features/auth/services/authorization.service";
+import { isGoogleMockModeEnabled } from "@/features/advertising/services/__mocks__/google-mock-config";
 
 export const dynamic = "force-dynamic";
 
@@ -30,6 +31,8 @@ export default async function GoogleIntegrationPage() {
       (user.role.code === "super_admin" ||
         user.permissions.includes(ADVERTISING_PERMISSIONS.MANAGE))
   );
+  const isMockMode = isGoogleMockModeEnabled();
+  const isSuperAdmin = user?.role.code === "super_admin";
 
   return (
     <React.Suspense
@@ -46,6 +49,8 @@ export default async function GoogleIntegrationPage() {
         initialSyncStatus={initialSyncStatus}
         initialWebhookStatus={initialWebhookStatus}
         canManage={canManage}
+        isMockMode={isMockMode}
+        isSuperAdmin={isSuperAdmin}
       />
     </React.Suspense>
   );

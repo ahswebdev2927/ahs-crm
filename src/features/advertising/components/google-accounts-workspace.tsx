@@ -36,6 +36,7 @@ import { GoogleWebhookStatusCard } from "./google-webhook-status-card";
 import { GoogleHealthOverviewPanel } from "./google-health-overview-panel";
 import { GoogleSyncReconcilePanel } from "./google-sync-reconcile-panel";
 import { GoogleActivityTab } from "./google-activity-tab";
+import { GoogleMockControlsPanel } from "./google-mock-controls-panel";
 
 const POLL_INTERVAL_MS = 4_000;
 const MAX_CONSECUTIVE_POLL_ERRORS = 3;
@@ -47,6 +48,8 @@ interface GoogleAccountsWorkspaceProps {
   initialSyncStatus: GoogleSyncStatusDto;
   initialWebhookStatus: GoogleWebhookStatusDto;
   canManage: boolean;
+  isMockMode?: boolean;
+  isSuperAdmin?: boolean;
 }
 
 export function GoogleAccountsWorkspace({
@@ -56,6 +59,8 @@ export function GoogleAccountsWorkspace({
   initialSyncStatus,
   initialWebhookStatus,
   canManage,
+  isMockMode = false,
+  isSuperAdmin = false,
 }: GoogleAccountsWorkspaceProps) {
   const router = useRouter();
   const pathname = usePathname();
@@ -300,6 +305,10 @@ export function GoogleAccountsWorkspace({
             </Button>
           </AlertDescription>
         </Alert>
+      )}
+
+      {isMockMode && isSuperAdmin && (
+        <GoogleMockControlsPanel onEnvironmentUpdated={handleActionTriggered} />
       )}
 
       <Tabs
