@@ -56,6 +56,10 @@ import type {
   GoogleErrorCategory,
   GoogleErrorOrigin,
 } from "../utils/google-error-classifier";
+import {
+  getGoogleMockServerCredentials,
+  isGoogleMockModeEnabled,
+} from "./__mocks__/google-mock-config";
 
 export interface GoogleOAuthDeps {
   fetchFn?: FetchLike;
@@ -159,15 +163,22 @@ function parseGoogleMetadata(raw: string | null): GoogleConnectionMetadata | nul
  * Fails fast if required credentials or GOOGLE_TOKEN_ENCRYPTION_KEY are missing or invalid.
  */
 export function getGoogleOAuthConfig(): GoogleEnvConfig {
+  const mockMode = isGoogleMockModeEnabled();
+  const mockCreds = mockMode ? getGoogleMockServerCredentials() : null;
+
   const parsed = googleEnvSchema.safeParse({
     APP_ENV: process.env.APP_ENV === "production" ? "production" : "development",
-    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID,
-    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET,
-    GOOGLE_REDIRECT_URI: process.env.GOOGLE_REDIRECT_URI,
-    GOOGLE_ADS_MCC_CUSTOMER_ID: process.env.GOOGLE_ADS_MCC_CUSTOMER_ID,
+    GOOGLE_CLIENT_ID: process.env.GOOGLE_CLIENT_ID ?? mockCreds?.clientId,
+    GOOGLE_CLIENT_SECRET: process.env.GOOGLE_CLIENT_SECRET ?? mockCreds?.clientSecret,
+    GOOGLE_REDIRECT_URI: process.env.GOOGLE_REDIRECT_URI ?? mockCreds?.redirectUri,
+    GOOGLE_ADS_MCC_CUSTOMER_ID:
+      process.env.GOOGLE_ADS_MCC_CUSTOMER_ID ?? mockCreds?.mccCustomerId,
     GOOGLE_ADS_DEVELOPER_TOKEN: process.env.GOOGLE_ADS_DEVELOPER_TOKEN,
-    GOOGLE_ADS_API_VERSION: process.env.GOOGLE_ADS_API_VERSION,
-    GOOGLE_TOKEN_ENCRYPTION_KEY: process.env.GOOGLE_TOKEN_ENCRYPTION_KEY,
+    GOOGLE_ADS_API_VERSION:
+      process.env.GOOGLE_ADS_API_VERSION ?? mockCreds?.apiVersion,
+    GOOGLE_TOKEN_ENCRYPTION_KEY:
+      process.env.GOOGLE_TOKEN_ENCRYPTION_KEY ??
+      (mockMode ? "mock_google_token_encryption_key_32chars_min" : undefined),
   });
 
   if (!parsed.success) {
@@ -240,6 +251,13 @@ export async function createGoogleAuthSession(
     cookiePayload,
     config.GOOGLE_TOKEN_ENCRYPTION_KEY
   );
+
+  if (isGoogleMockModeEnabled()) {
+    const callbackUrl = new URL(config.GOOGLE_REDIRECT_URI);
+    callbackUrl.searchParams.set("code", "mock_google_auth_code_ahs");
+    callbackUrl.searchParams.set("state", nonce);
+    return { authUrl: callbackUrl.toString(), encryptedStateCookie };
+  }
 
   const authParams = new URLSearchParams({
     client_id: config.GOOGLE_CLIENT_ID,
@@ -507,6 +525,7 @@ export async function completeGoogleOAuthCallback(
     hasRefreshToken: true,
     lastTokenRefreshAt: now,
     lastHealthCheckAt: now,
+    isMock: isGoogleMockModeEnabled() || undefined,
   });
 
   const displayName = googleUserEmail

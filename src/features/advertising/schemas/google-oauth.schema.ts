@@ -170,6 +170,7 @@ export const googleConnectionMetadataSchema = z.object({
   mccDescriptiveName: z.string().trim().min(1).nullable().optional().default(null),
   mccVerifiedAt: z.number().int().nonnegative().nullable().optional().default(null),
   mccVerificationError: z.string().trim().min(1).nullable().optional().default(null),
+  isMock: z.boolean().optional(),
 });
 
 export type GoogleConnectionMetadata = z.infer<typeof googleConnectionMetadataSchema>;

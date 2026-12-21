@@ -13,6 +13,10 @@ import {
   resolveGoogleWebhookContext,
   type GoogleWebhookStatusSummary,
 } from "../repositories/google-webhook.repository";
+import {
+  getGoogleMockServerCredentials,
+  isGoogleMockModeEnabled,
+} from "./__mocks__/google-mock-config";
 
 function sha256Buffer(value: string | Buffer): Buffer {
   return crypto.createHash("sha256").update(value).digest();
@@ -26,7 +30,7 @@ function sha256Hex(value: string | Buffer): string {
  * Checks whether at least one Google Lead Form webhook secret is configured.
  */
 export function isGoogleWebhookConfigured(): boolean {
-  return googleWebhookEnvSchema.safeParse(process.env).success;
+  return googleWebhookEnvSchema.safeParse(process.env).success || isGoogleMockModeEnabled();
 }
 
 /**
@@ -35,6 +39,9 @@ export function isGoogleWebhookConfigured(): boolean {
 export function getConfiguredGoogleWebhookSecrets(): string[] {
   const parsed = googleWebhookEnvSchema.safeParse(process.env);
   if (!parsed.success) {
+    if (isGoogleMockModeEnabled()) {
+      return [getGoogleMockServerCredentials().webhookSecret];
+    }
     logger.error(
       { event: "GOOGLE_WEBHOOK_CONFIG_ERROR" },
       "GOOGLE_WEBHOOK_SECRETS is missing or empty for Google Lead Form webhook verification"

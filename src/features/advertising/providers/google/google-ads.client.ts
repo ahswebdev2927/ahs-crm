@@ -48,6 +48,8 @@ import {
   googleLeadIdSchema,
   type NormalizedGoogleLeadSubmission,
 } from "../../schemas/google-lead.schema";
+import { isGoogleMockModeEnabled } from "../../services/__mocks__/google-mock-config";
+import { handleMockGoogleAdsRequest } from "../../services/__mocks__/google-ads-api.mock";
 import type { FetchLike } from "./google-oauth.client";
 
 const MAX_GOOGLE_RATE_LIMIT_BACKOFF_MS = 15 * 60_000;
@@ -283,10 +285,16 @@ async function executeGoogleAdsRequest<T>(
     const timeoutId = setTimeout(() => controller.abort(), GOOGLE_API_TIMEOUT_MS);
 
     try {
-      const response = await fetchFn(url, {
-        ...init,
-        signal: controller.signal,
-      });
+      const response =
+        fetchFn === globalThis.fetch && isGoogleMockModeEnabled()
+          ? await handleMockGoogleAdsRequest(url, {
+              ...init,
+              signal: controller.signal,
+            })
+          : await fetchFn(url, {
+              ...init,
+              signal: controller.signal,
+            });
 
       const rawText = await response.text().catch(() => "");
       let jsonBody: unknown = null;

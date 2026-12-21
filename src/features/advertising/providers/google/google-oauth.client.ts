@@ -8,6 +8,8 @@ import {
   GOOGLE_OAUTH_TOKENINFO_URL,
   GOOGLE_OAUTH_TOKEN_URL,
 } from "../../constants/google.constants";
+import { isGoogleMockModeEnabled } from "../../services/__mocks__/google-mock-config";
+import { handleMockGoogleOAuthRequest } from "../../services/__mocks__/google-ads-api.mock";
 import {
   googleOAuthErrorResponseSchema,
   googleTokenExchangeResponseSchema,
@@ -56,6 +58,12 @@ async function fetchWithTimeout(
   const timeoutId = setTimeout(() => controller.abort(), GOOGLE_API_TIMEOUT_MS);
 
   try {
+    if (fetchFn === globalThis.fetch && isGoogleMockModeEnabled()) {
+      return await handleMockGoogleOAuthRequest(url, {
+        ...init,
+        signal: controller.signal,
+      });
+    }
     return await fetchFn(url, {
       ...init,
       signal: controller.signal,
