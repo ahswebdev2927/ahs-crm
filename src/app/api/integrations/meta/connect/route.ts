@@ -1,4 +1,4 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { withErrorHandling } from "@/lib/api/withErrorHandling";
 import { createSafeRelativeRedirect } from "@/lib/api/response";
 import { AppError } from "@/lib/errors/AppError";
@@ -10,8 +10,9 @@ import {
   META_OAUTH_STATE_TTL_SECONDS,
 } from "@/features/advertising/constants/meta.constants";
 import { createMetaAuthSession } from "@/features/advertising/services/meta-oauth.service";
+import { isMetaMockModeEnabled } from "@/features/advertising/services/__mocks__/meta-mock-config";
 
-export const GET = withErrorHandling(async () => {
+export const GET = withErrorHandling(async (request: NextRequest) => {
   const user = await checkPermission(ADVERTISING_PERMISSIONS.MANAGE);
 
   try {
@@ -20,7 +21,14 @@ export const GET = withErrorHandling(async () => {
       customerId: null,
     });
 
-    const response = NextResponse.redirect(authUrl);
+    const redirectTarget = isMetaMockModeEnabled()
+      ? (() => {
+          const parsed = new URL(authUrl);
+          return new URL(`${parsed.pathname}${parsed.search}`, request.url).toString();
+        })()
+      : authUrl;
+
+    const response = NextResponse.redirect(redirectTarget);
     const isSecure =
       process.env.NODE_ENV === "production" || process.env.APP_ENV === "production";
 

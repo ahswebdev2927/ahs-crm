@@ -10,6 +10,7 @@ import { decryptSecret, encryptSecret } from "../utils/encryption";
 import {
   META_CONFIGURED_SCOPES,
   META_GRAPH_API_BASE_URL,
+  META_OAUTH_CALLBACK_PATH,
   META_OAUTH_DIALOG_BASE_URL,
   META_OAUTH_STATE_TTL_SECONDS,
 } from "../constants/meta.constants";
@@ -152,7 +153,7 @@ export async function createMetaAuthSession(
 
   let authUrl: string;
   if (isMetaMockModeEnabled()) {
-    const callbackUrl = new URL(config.META_REDIRECT_URI);
+    const callbackUrl = new URL(`http://localhost:3000${META_OAUTH_CALLBACK_PATH}`);
     callbackUrl.searchParams.set("code", "mock_auth_code_ahs");
     callbackUrl.searchParams.set("state", nonce);
     authUrl = callbackUrl.toString();
