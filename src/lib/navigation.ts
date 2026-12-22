@@ -18,6 +18,7 @@ import {
   Inbox,
   Sliders,
   Share2,
+  FileSpreadsheet,
   LucideIcon
 } from "lucide-react";
 
@@ -25,7 +26,24 @@ export interface NavigationItem {
   label: string;
   href: string;
   icon: LucideIcon;
-  permission: string;
+  permission: string | string[];
+  exactMatch?: boolean;
+}
+
+export function hasNavItemPermission(
+  hasPermission: (permission: string) => boolean,
+  item: NavigationItem
+): boolean {
+  return Array.isArray(item.permission)
+    ? item.permission.some((p) => hasPermission(p))
+    : hasPermission(item.permission);
+}
+
+export function isNavItemActive(pathname: string, item: NavigationItem): boolean {
+  if (item.exactMatch) {
+    return pathname === item.href;
+  }
+  return pathname === item.href || pathname.startsWith(item.href + "/");
 }
 
 export interface NavigationGroup {
@@ -87,6 +105,7 @@ export const navigationConfig: NavigationGroup[] = [
         href: "/advertising",
         icon: Megaphone,
         permission: "advertising:view",
+        exactMatch: true,
       },
       {
         label: "Incoming Leads",
@@ -105,6 +124,12 @@ export const navigationConfig: NavigationGroup[] = [
         href: "/advertising/integrations",
         icon: Share2,
         permission: "advertising:manage",
+      },
+      {
+        label: "Imports",
+        href: "/advertising/import",
+        icon: FileSpreadsheet,
+        permission: ["advertising:import", "advertising:manage"],
       },
     ],
   },

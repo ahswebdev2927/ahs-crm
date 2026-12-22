@@ -3,7 +3,7 @@
 import * as React from "react";
 import { useRouter } from "next/navigation";
 import { useAuth, RoleCode } from "@/contexts/auth-context";
-import { navigationConfig } from "@/lib/navigation";
+import { navigationConfig, hasNavItemPermission } from "@/lib/navigation";
 import {
   CommandDialog,
   CommandInput,
@@ -107,7 +107,7 @@ export function CommandMenu() {
     return navigationConfig
       .map((group) => ({
         ...group,
-        items: group.items.filter((item) => hasPermission(item.permission)),
+        items: group.items.filter((item) => hasNavItemPermission(hasPermission, item)),
       }))
       .filter((group) => group.items.length > 0);
   }, [hasPermission]);

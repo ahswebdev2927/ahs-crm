@@ -20,6 +20,18 @@ export default async function AdvertisingOverviewPage() {
 
   return (
     <div className="space-y-6">
+      <div className="flex flex-col space-y-4 sm:flex-row sm:items-center sm:justify-between sm:space-y-0">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground flex items-center gap-2.5">
+            <Megaphone className="h-6 w-6 text-primary" />
+            Lead Acquisition & Advertising
+          </h1>
+          <p className="text-sm text-muted-foreground mt-1">
+            Connect AHS advertising accounts, monitor incoming lead queues, and configure sales team distribution rules.
+          </p>
+        </div>
+      </div>
+
       {/* KPI Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
         <Card className="border-border/80 shadow-2xs">

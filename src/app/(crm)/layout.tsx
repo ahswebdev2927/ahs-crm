@@ -4,7 +4,11 @@ import * as React from "react"
 import { usePathname, useRouter } from "next/navigation"
 import { useAuth } from "@/contexts/auth-context"
 import { CrmShell } from "@/components/layout/crm-shell"
-import { navigationConfig } from "@/lib/navigation"
+import {
+  navigationConfig,
+  hasNavItemPermission,
+  isNavItemActive,
+} from "@/lib/navigation"
 import { ErrorState } from "@/components/shared/error-state"
 
 function PermissionGuard({ children }: { children: React.ReactNode }) {
@@ -18,13 +22,12 @@ function PermissionGuard({ children }: { children: React.ReactNode }) {
     }
   }, [isLoading, user, router])
 
-  // Find the required permission code for the active route
-  const requiredPermission = React.useMemo(() => {
-    // Loop through the groups and items to find a matching prefix
+  // Find the matching navigation item for the active route
+  const matchedNavItem = React.useMemo(() => {
     for (const group of navigationConfig) {
       for (const item of group.items) {
-        if (pathname === item.href || pathname.startsWith(item.href + "/")) {
-          return item.permission
+        if (isNavItemActive(pathname, item)) {
+          return item
         }
       }
     }
@@ -33,9 +36,9 @@ function PermissionGuard({ children }: { children: React.ReactNode }) {
 
   // Validate permission
   const isAuthorized = React.useMemo(() => {
-    if (!requiredPermission) return true
-    return hasPermission(requiredPermission)
-  }, [requiredPermission, hasPermission])
+    if (!matchedNavItem) return true
+    return hasNavItemPermission(hasPermission, matchedNavItem)
+  }, [matchedNavItem, hasPermission])
 
   if (isLoading) {
     return (

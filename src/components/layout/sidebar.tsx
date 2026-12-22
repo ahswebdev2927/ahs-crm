@@ -4,7 +4,11 @@ import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { useAuth } from "@/contexts/auth-context"
-import { navigationConfig } from "@/lib/navigation"
+import {
+  navigationConfig,
+  hasNavItemPermission,
+  isNavItemActive,
+} from "@/lib/navigation"
 import { cn } from "@/lib/utils"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 
@@ -23,7 +27,7 @@ export function Sidebar({ collapsed, setCollapsed, className }: SidebarProps) {
     return navigationConfig
       .map((group) => ({
         ...group,
-        items: group.items.filter((item) => hasPermission(item.permission))
+        items: group.items.filter((item) => hasNavItemPermission(hasPermission, item))
       }))
       .filter((group) => group.items.length > 0)
   }, [hasPermission])
@@ -67,7 +71,7 @@ export function Sidebar({ collapsed, setCollapsed, className }: SidebarProps) {
             {/* Group items */}
             <nav className="space-y-0.5">
               {group.items.map((item) => {
-                const isActive = pathname === item.href || pathname.startsWith(item.href + "/")
+                const isActive = isNavItemActive(pathname, item)
                 const itemEl = (
                   <Link
                     href={item.href}

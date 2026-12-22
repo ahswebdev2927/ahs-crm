@@ -4,7 +4,11 @@ import * as React from "react"
 import { usePathname } from "next/navigation"
 import Link from "next/link"
 import { useAuth } from "@/contexts/auth-context"
-import { navigationConfig } from "@/lib/navigation"
+import {
+  navigationConfig,
+  hasNavItemPermission,
+  isNavItemActive,
+} from "@/lib/navigation"
 import { cn } from "@/lib/utils"
 import { Sidebar } from "./sidebar"
 import { Topbar } from "./topbar"
@@ -44,7 +48,7 @@ export function CrmShell({ children }: { children: React.ReactNode }) {
     return navigationConfig
       .map((group) => ({
         ...group,
-        items: group.items.filter((item) => hasPermission(item.permission))
+        items: group.items.filter((item) => hasNavItemPermission(hasPermission, item))
       }))
       .filter((group) => group.items.length > 0)
   }, [hasPermission])
@@ -81,7 +85,7 @@ export function CrmShell({ children }: { children: React.ReactNode }) {
                   )}
                   <nav className="space-y-1">
                     {group.items.map((item) => {
-                      const isActive = pathname === item.href || pathname.startsWith(item.href + "/")
+                      const isActive = isNavItemActive(pathname, item)
                       return (
                         <Link
                           key={item.href}
