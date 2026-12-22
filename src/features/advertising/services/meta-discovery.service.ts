@@ -256,61 +256,88 @@ async function discoverMetaAssetsInternal(
     ? "id,account_id,name,currency,timezone_name,account_status,disable_reason,user_tasks,business{id,name}"
     : "id,account_id,name,currency,timezone_name,account_status,disable_reason,user_tasks";
 
-  const [bizResult, pagesResult, adAccountsResult, persistedRows] = await Promise.all([
-    hasBusinessScope
-      ? fetchMetaGraphPaginated(
-          {
-            graphApiVersion: config.META_GRAPH_API_VERSION,
-            path: "/me/businesses",
-            accessToken: userAccessToken,
-            appSecret: config.META_APP_SECRET,
-            params: { fields: "id,name" },
-            operation: "discover_businesses",
-          },
-          metaGraphBusinessSchema
-        ).then(
-          (res) => ({ status: "fulfilled" as const, value: res }),
-          (reason) => ({ status: "rejected" as const, reason })
-        )
-      : Promise.resolve(null),
-    fetchMetaGraphPaginated(
-      {
-        graphApiVersion: config.META_GRAPH_API_VERSION,
-        path: "/me/accounts",
-        accessToken: userAccessToken,
-        appSecret: config.META_APP_SECRET,
-        params: { fields: pageFields },
-        operation: "discover_pages",
-      },
-      metaGraphPageSchema
-    ).then(
-      (res) => ({ status: "fulfilled" as const, value: res }),
-      (reason) => ({ status: "rejected" as const, reason })
-    ),
-    fetchMetaGraphPaginated(
-      {
-        graphApiVersion: config.META_GRAPH_API_VERSION,
-        path: "/me/adaccounts",
-        accessToken: userAccessToken,
-        appSecret: config.META_APP_SECRET,
-        params: {
-          fields: adAccountFields,
-        },
-        operation: "discover_ad_accounts",
-      },
-      metaGraphAdAccountSchema
-    ).then(
-      (res) => ({ status: "fulfilled" as const, value: res }),
-      (reason) => ({ status: "rejected" as const, reason })
-    ),
-    findMetaAssetsByConnection(connection.id),
-  ]);
+  // Execute Graph API discovery calls sequentially to avoid bursting Meta rate limits,
+  // while preserving independent partial-failure handling and token-expiry detection.
+  const persistedRows = await findMetaAssetsByConnection(connection.id);
 
-  if (
-    (bizResult?.status === "rejected" && isTokenExpiredError(bizResult.reason)) ||
-    (pagesResult.status === "rejected" && isTokenExpiredError(pagesResult.reason)) ||
-    (adAccountsResult.status === "rejected" && isTokenExpiredError(adAccountsResult.reason))
-  ) {
+  const bizResult = hasBusinessScope
+    ? await fetchMetaGraphPaginated(
+        {
+          graphApiVersion: config.META_GRAPH_API_VERSION,
+          path: "/me/businesses",
+          accessToken: userAccessToken,
+          appSecret: config.META_APP_SECRET,
+          params: { fields: "id,name" },
+          operation: "discover_businesses",
+        },
+        metaGraphBusinessSchema
+      ).then(
+        (res) => ({ status: "fulfilled" as const, value: res }),
+        (reason) => ({ status: "rejected" as const, reason })
+      )
+    : null;
+
+  if (bizResult?.status === "rejected" && isTokenExpiredError(bizResult.reason)) {
+    await markMetaConnectionStatus({
+      connectionId: connection.id,
+      ownershipScope: scope,
+      status: "expired",
+      errorMessage: "Meta access token has expired or been revoked. Please reconnect.",
+    });
+    throw new AppError(
+      "Meta access token has expired or been revoked. Please reconnect.",
+      401,
+      "META_TOKEN_EXPIRED"
+    );
+  }
+
+  const pagesResult = await fetchMetaGraphPaginated(
+    {
+      graphApiVersion: config.META_GRAPH_API_VERSION,
+      path: "/me/accounts",
+      accessToken: userAccessToken,
+      appSecret: config.META_APP_SECRET,
+      params: { fields: pageFields },
+      operation: "discover_pages",
+    },
+    metaGraphPageSchema
+  ).then(
+    (res) => ({ status: "fulfilled" as const, value: res }),
+    (reason) => ({ status: "rejected" as const, reason })
+  );
+
+  if (pagesResult.status === "rejected" && isTokenExpiredError(pagesResult.reason)) {
+    await markMetaConnectionStatus({
+      connectionId: connection.id,
+      ownershipScope: scope,
+      status: "expired",
+      errorMessage: "Meta access token has expired or been revoked. Please reconnect.",
+    });
+    throw new AppError(
+      "Meta access token has expired or been revoked. Please reconnect.",
+      401,
+      "META_TOKEN_EXPIRED"
+    );
+  }
+
+  const adAccountsResult = await fetchMetaGraphPaginated(
+    {
+      graphApiVersion: config.META_GRAPH_API_VERSION,
+      path: "/me/adaccounts",
+      accessToken: userAccessToken,
+      appSecret: config.META_APP_SECRET,
+      params: {
+        fields: adAccountFields,
+      },
+      operation: "discover_ad_accounts",
+    },
+    metaGraphAdAccountSchema
+  ).then(
+    (res) => ({ status: "fulfilled" as const, value: res }),
+    (reason) => ({ status: "rejected" as const, reason })
+  );
+
+  if (adAccountsResult.status === "rejected" && isTokenExpiredError(adAccountsResult.reason)) {
     await markMetaConnectionStatus({
       connectionId: connection.id,
       ownershipScope: scope,

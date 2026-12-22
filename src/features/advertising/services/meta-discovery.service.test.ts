@@ -595,4 +595,71 @@ describe("Phase 2.3 — Meta Business, Page & Ad Account Discovery", () => {
     assert.equal(result.businessDiscoveryMode, "full");
     assert.deepEqual(result.businesses, [{ id: "biz_1", name: "AHS Business" }]);
   });
+
+  it("runs discovery Graph calls sequentially, handles partial rate-limit failure, and preserves existing connection", async () => {
+    const conn = await seedScopedConnection(TEST_CUSTOMER_1, [...META_CONFIGURED_SCOPES]);
+    let inFlight = 0;
+    let maxInFlight = 0;
+
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        const url = new URL(String(input));
+
+        if (url.pathname.endsWith("/me/accounts")) {
+          return new Response(
+            JSON.stringify({
+              error: { code: 17, message: "User request limit reached" },
+            }),
+            {
+              status: 429,
+              headers: { "content-type": "application/json", "retry-after": "60" },
+            }
+          );
+        }
+
+        if (url.pathname.endsWith("/me/adaccounts")) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                {
+                  id: "act_1001",
+                  account_id: "1001",
+                  name: "AHS Main Ad Account",
+                  currency: "INR",
+                  timezone_name: "Asia/Kolkata",
+                  account_status: 1,
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+
+        return new Response("Not found", { status: 404 });
+      } finally {
+        inFlight -= 1;
+      }
+    }) as typeof fetch;
+
+    const result = await discoverMetaAssets({
+      ownershipType: "client",
+      customerId: TEST_CUSTOMER_1,
+    });
+
+    assert.equal(maxInFlight, 1);
+    assert.equal(result.discoveryComplete, false);
+    assert.equal(result.canSaveSelection, false);
+    assert.equal(result.sources.pages.ok, false);
+    assert.equal(result.sources.adAccounts.ok, true);
+    assert.equal(result.adAccounts.length, 1);
+
+    const [preservedConn] = await db
+      .select()
+      .from(adPlatformConnections)
+      .where(eq(adPlatformConnections.id, conn.id))
+      .limit(1);
+    assert.equal(preservedConn.status, "connected");
+  });
 });

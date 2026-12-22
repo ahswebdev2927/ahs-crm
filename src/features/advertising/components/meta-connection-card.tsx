@@ -89,6 +89,12 @@ const ERROR_REASON_MESSAGES: Record<string, string> = {
   META_PERMISSIONS_MISSING: "Required Meta Lead Ads permissions were not granted. Please approve all requested permissions.",
   META_TOKEN_INVALID: "Meta token validation failed or App ID did not match. Check app configuration.",
   META_CONFIG_ERROR: "Meta OAuth server credentials are not configured yet.",
+  META_GRAPH_API_RATE_LIMITED:
+    "Meta Graph API rate limit was reached during authorization. Any existing connection was preserved; please wait a few minutes and try again.",
+  META_GRAPH_API_TRANSIENT_ERROR:
+    "Meta Graph API returned a temporary error during authorization. Please try again shortly.",
+  META_GRAPH_API_ERROR:
+    "Meta Graph API rejected the authorization request. Please try connecting again.",
   META_GRAPH_API_TIMEOUT: "Timed out reaching Meta Graph API. Please try again.",
 };
 

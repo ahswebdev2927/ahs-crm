@@ -131,9 +131,39 @@ export function parseMetaRateLimitHeaders(headers: Headers): number | null {
   return null;
 }
 
+const META_GRAPH_INLINE_RETRY_BASE_MS = 500;
+const META_GRAPH_INLINE_RETRY_MAX_WAIT_MS = 5_000;
+
+function defaultSleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function computeInlineRetryDelayMs(attempt: number, retryAfterMs: number | null): number | null {
+  if (retryAfterMs !== null && retryAfterMs > META_GRAPH_INLINE_RETRY_MAX_WAIT_MS) {
+    return null;
+  }
+
+  const rawExponential = Math.min(
+    META_GRAPH_INLINE_RETRY_BASE_MS * Math.pow(2, Math.max(0, attempt - 1)),
+    META_GRAPH_INLINE_RETRY_MAX_WAIT_MS
+  );
+  const jittered = Math.min(
+    Math.round(rawExponential * (0.8 + Math.random() * 0.4)),
+    META_GRAPH_INLINE_RETRY_MAX_WAIT_MS
+  );
+
+  if (retryAfterMs !== null && retryAfterMs > 0) {
+    return Math.min(Math.max(jittered, retryAfterMs), META_GRAPH_INLINE_RETRY_MAX_WAIT_MS);
+  }
+
+  return Math.max(100, jittered);
+}
+
 export interface FetchMetaGraphOptions {
   allowRetry: boolean;
   operation: string;
+  maxAttempts?: number;
+  sleepMs?: (ms: number) => Promise<void>;
 }
 
 interface ExecuteMetaGraphOptions extends FetchMetaGraphOptions {
@@ -146,7 +176,8 @@ async function executeMetaGraphRequest<T>(
   schema: z.ZodType<T>,
   options: ExecuteMetaGraphOptions
 ): Promise<T> {
-  const maxAttempts = options.allowRetry ? 2 : 1;
+  const maxAttempts = options.allowRetry ? Math.max(1, options.maxAttempts ?? 3) : 1;
+  const sleep = options.sleepMs ?? defaultSleepMs;
   const safePath = sanitizeUrlForLog(url);
   let lastError: unknown;
 
@@ -243,10 +274,6 @@ async function executeMetaGraphRequest<T>(
           );
         }
 
-        if (response.status >= 500 && attempt < maxAttempts) {
-          continue;
-        }
-
         const isRateLimited =
           response.status === 429 ||
           (typeof metaCode === "number" &&
@@ -281,6 +308,32 @@ async function executeMetaGraphRequest<T>(
             "META_PAGINATION_CURSOR_INVALID",
             { metaCode, metaSubcode }
           );
+        }
+
+        if (options.allowRetry && attempt < maxAttempts && isTransient) {
+          const delayMs = computeInlineRetryDelayMs(
+            attempt,
+            isRateLimited ? retryAfterMs : null
+          );
+          if (delayMs !== null) {
+            logger.warn(
+              {
+                event: "META_GRAPH_API_RETRY",
+                operation: options.operation,
+                path: safePath,
+                attempt,
+                maxAttempts,
+                status: response.status,
+                metaCode,
+                metaSubcode,
+                isRateLimited,
+                delayMs,
+              },
+              `Retrying transient Meta Graph API error during ${options.operation}`
+            );
+            await sleep(delayMs);
+            continue;
+          }
         }
 
         logger.warn(
@@ -328,6 +381,10 @@ async function executeMetaGraphRequest<T>(
       }
       lastError = error;
       if (attempt < maxAttempts) {
+        const delayMs = computeInlineRetryDelayMs(attempt, null);
+        if (delayMs !== null) {
+          await sleep(delayMs);
+        }
         continue;
       }
     }

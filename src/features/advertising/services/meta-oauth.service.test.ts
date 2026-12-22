@@ -532,4 +532,61 @@ describe("Phase 2.2 — Meta OAuth Service & Ownership Tests", () => {
     });
     assert.equal(client1StillConnected?.status, "connected");
   });
+
+  it("preserves existing Meta connection when reconnect callback hits META_GRAPH_API_RATE_LIMITED", async () => {
+    mockMetaGraphSuccess();
+
+    const s1 = await createMetaAuthSession(TEST_USER_A, {
+      ownershipType: "ahs",
+      customerId: null,
+    });
+    const initial = await completeMetaOAuthCallback({
+      rawQuery: { code: "code_initial", state: new URL(s1.authUrl).searchParams.get("state")! },
+      encryptedStateCookie: s1.encryptedStateCookie,
+      currentUserId: TEST_USER_A,
+      ownershipScope: { ownershipType: "ahs", customerId: null },
+    });
+    assert.equal(initial.status, "connected");
+
+    // Reconnect attempt hits rate limit during /debug_token
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/oauth/access_token")) {
+        return new Response(
+          JSON.stringify({ access_token: "token_new", token_type: "bearer", expires_in: 5184000 }),
+          { status: 200, headers: { "content-type": "application/json" } }
+        );
+      }
+      if (url.pathname.endsWith("/debug_token")) {
+        return new Response(
+          JSON.stringify({ error: { code: 17, message: "User request limit reached" } }),
+          {
+            status: 429,
+            headers: { "content-type": "application/json", "retry-after": "60" },
+          }
+        );
+      }
+      return new Response("Not found", { status: 404 });
+    }) as typeof fetch;
+
+    const s2 = await createMetaAuthSession(TEST_USER_A, {
+      ownershipType: "ahs",
+      customerId: null,
+    });
+    await assert.rejects(
+      () =>
+        completeMetaOAuthCallback({
+          rawQuery: { code: "code_retry", state: new URL(s2.authUrl).searchParams.get("state")! },
+          encryptedStateCookie: s2.encryptedStateCookie,
+          currentUserId: TEST_USER_A,
+          ownershipScope: { ownershipType: "ahs", customerId: null },
+        }),
+      (err: { errorCode?: string }) => err.errorCode === "META_GRAPH_API_RATE_LIMITED"
+    );
+
+    const preserved = await findMetaConnection({ ownershipType: "ahs", customerId: null });
+    assert.equal(preserved?.id, initial.id);
+    assert.equal(preserved?.status, "connected");
+    assert.equal(decryptSecret(preserved!.accessToken!), "long_lived_user_token_xyz");
+  });
 });

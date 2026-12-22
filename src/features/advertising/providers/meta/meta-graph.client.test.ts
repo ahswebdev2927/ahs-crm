@@ -204,4 +204,143 @@ describe("Phase 2.8 — Meta Graph Client Error Classification", () => {
       }
     );
   });
+
+  it("retries bounded rate-limit responses honoring Retry-After and succeeds when recovered", async () => {
+    let calls = 0;
+    const sleepCalls: number[] = [];
+
+    await withMockedFetch(
+      async () => {
+        calls += 1;
+        if (calls < 3) {
+          return new Response(
+            JSON.stringify({ error: { code: 17, message: "User request limit reached" } }),
+            {
+              status: 429,
+              headers: {
+                "content-type": "application/json",
+                "retry-after": "2",
+              },
+            }
+          );
+        }
+        return new Response(JSON.stringify({ id: "ok_after_retry" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      },
+      async () => {
+        const res = await fetchMetaGraphJson("https://graph.facebook.com/v27.0/me", dummySchema, {
+          allowRetry: true,
+          operation: "test bounded retry",
+          maxAttempts: 3,
+          sleepMs: async (ms) => {
+            sleepCalls.push(ms);
+          },
+        });
+        assert.equal(res.id, "ok_after_retry");
+        assert.equal(calls, 3);
+        assert.deepEqual(sleepCalls, [2_000, 2_000]);
+      }
+    );
+  });
+
+  it("fails fast without retrying when Retry-After exceeds inline retry cap or error is non-retryable", async () => {
+    let longRateLimitCalls = 0;
+    const sleepCalls: number[] = [];
+
+    await withMockedFetch(
+      async () => {
+        longRateLimitCalls += 1;
+        return new Response(
+          JSON.stringify({ error: { code: 4, message: "Application request limit reached" } }),
+          {
+            status: 429,
+            headers: {
+              "content-type": "application/json",
+              "retry-after": "60",
+            },
+          }
+        );
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            fetchMetaGraphJson("https://graph.facebook.com/v27.0/me", dummySchema, {
+              allowRetry: true,
+              operation: "test long retry-after",
+              maxAttempts: 3,
+              sleepMs: async (ms) => {
+                sleepCalls.push(ms);
+              },
+            }),
+          (err: unknown) =>
+            err instanceof MetaGraphError &&
+            err.errorCode === "META_GRAPH_API_RATE_LIMITED" &&
+            err.retryAfterMs === 60_000
+        );
+        assert.equal(longRateLimitCalls, 1);
+        assert.equal(sleepCalls.length, 0);
+      }
+    );
+
+    let nonRetryableCalls = 0;
+    await withMockedFetch(
+      async () => {
+        nonRetryableCalls += 1;
+        return new Response(
+          JSON.stringify({ error: { code: 100, message: "Invalid parameter" } }),
+          { status: 400, headers: { "content-type": "application/json" } }
+        );
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            fetchMetaGraphJson("https://graph.facebook.com/v27.0/me", dummySchema, {
+              allowRetry: true,
+              operation: "test non-retryable 400",
+              maxAttempts: 3,
+              sleepMs: async () => {},
+            }),
+          (err: unknown) =>
+            err instanceof MetaGraphError && err.errorCode === "META_GRAPH_API_ERROR"
+        );
+        assert.equal(nonRetryableCalls, 1);
+      }
+    );
+  });
+
+  it("enforces maxAttempts limit on repeated rate-limit responses", async () => {
+    let calls = 0;
+    const sleepCalls: number[] = [];
+
+    await withMockedFetch(
+      async () => {
+        calls += 1;
+        return new Response(
+          JSON.stringify({ error: { code: 613, message: "Calls to this api have exceeded the rate limit" } }),
+          { status: 429, headers: { "content-type": "application/json", "retry-after": "1" } }
+        );
+      },
+      async () => {
+        await assert.rejects(
+          () =>
+            fetchMetaGraphJson("https://graph.facebook.com/v27.0/me", dummySchema, {
+              allowRetry: true,
+              operation: "test maxAttempts cap",
+              maxAttempts: 3,
+              sleepMs: async (ms) => {
+                sleepCalls.push(ms);
+              },
+            }),
+          (err: unknown) =>
+            err instanceof MetaGraphError &&
+            err.errorCode === "META_GRAPH_API_RATE_LIMITED" &&
+            err.metaCode === 613
+        );
+        assert.equal(calls, 3);
+        assert.equal(sleepCalls.length, 2);
+      }
+    );
+  });
 });
